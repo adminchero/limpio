@@ -2,6 +2,7 @@ package app.limpio
 
 import android.app.Application
 import android.content.Context
+import android.net.ConnectivityManager
 import android.os.PowerManager
 import android.os.Process
 import android.os.SystemClock
@@ -14,8 +15,10 @@ import androidx.compose.runtime.snapshotFlow
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Deferred
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.async
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -109,7 +112,7 @@ class Picker(val name: String, private val minItems: Int = 1) {
 }
 
 class MainViewModel(private val app: Application) : AndroidViewModel(app) {
-    private val storage = Storage(app)
+    internal val storage = Storage(app)
     private var scan: Job? = null
 
     var analysis by mutableStateOf<Analysis?>(null)
@@ -143,6 +146,7 @@ class MainViewModel(private val app: Application) : AndroidViewModel(app) {
     val deep = Picker("Limpieza profunda")
     val whatsApp = Picker("WhatsApp")
     val big = Picker("Archivos grandes")
+    val explorer = Explorer(app, this)
     val review = Picker("Revisar deslizando")
     val compressible = Picker("Comprimir")
     val photos = PhotoKind.entries.associateWith {
@@ -222,6 +226,7 @@ class MainViewModel(private val app: Application) : AndroidViewModel(app) {
         overheated = isHot()
         usageAccess = storage.hasUsageAccess()
         fileAccess = storage.hasFileAccess()
+        explorer.reload()
         canInstall = Updates.canInstall(app)
         val current = analysis
         if (current == null || (current.apps != null) != usageAccess || (current.files != null) != fileAccess) analyze()
@@ -252,7 +257,7 @@ class MainViewModel(private val app: Application) : AndroidViewModel(app) {
     }
 
     /** [label] dice en la barra de espera qué se está haciendo. */
-    private fun work(label: String, canStop: Boolean = true, block: suspend () -> Unit) {
+    internal fun work(label: String, canStop: Boolean = true, block: suspend () -> Unit) {
         if (working) return
         stopping = false
         progress = Progress(label, canStop = canStop)
@@ -267,7 +272,8 @@ class MainViewModel(private val app: Application) : AndroidViewModel(app) {
     }
 
     @Volatile
-    private var stopping = false
+    internal var stopping = false
+        private set
 
     /** Las búsquedas se abandonan. Al borrar, se termina el archivo en curso y se cuenta lo ya hecho. */
     fun stop() {
@@ -275,23 +281,23 @@ class MainViewModel(private val app: Application) : AndroidViewModel(app) {
         progress = progress?.copy(label = "Deteniendo…", canStop = false)
     }
 
-    private fun advance(fraction: Float?, label: String? = null, canStop: Boolean = true) {
+    internal fun advance(fraction: Float?, label: String? = null, canStop: Boolean = true) {
         if (!stopping) progress = progress?.let { it.copy(label = label ?: it.label, fraction = fraction, canStop = canStop) }
     }
 
     /** Avance de algo que se puede abandonar a la mitad sin consecuencias. */
-    private fun searching(fraction: Float?) {
+    internal fun searching(fraction: Float?) {
         if (stopping) throw CancellationException()
         advance(fraction)
     }
 
     /** Cuenta los elementos terminados de [total]; se puede llamar desde varios hilos. */
-    private fun counter(verb: String, total: Int): () -> Unit {
+    internal fun counter(verb: String, total: Int): () -> Unit {
         val done = AtomicInteger()
         return { done.incrementAndGet().let { advance(it.toFloat() / total, "$verb: $it de $total") } }
     }
 
-    private fun record(what: String, bytes: Long) {
+    internal fun record(what: String, bytes: Long) {
         log.add(what, bytes)
         history = log.events()
     }
@@ -308,6 +314,8 @@ class MainViewModel(private val app: Application) : AndroidViewModel(app) {
             updateError = null
             try {
                 release = withContext(Dispatchers.IO) { Updates.find(app) }
+                // Con Wi-Fi se va bajando, para que al tocar Actualizar solo falte instalarla.
+                release?.let { if (!app.getSystemService(ConnectivityManager::class.java).isActiveNetworkMetered) startDownload(it) }
             } catch (e: Exception) {
                 updateError = "No se pudo buscar. Revisa tu conexión a internet."
             }
@@ -315,22 +323,61 @@ class MainViewModel(private val app: Application) : AndroidViewModel(app) {
         }
     }
 
+    /** La descarga en curso o ya terminada, y por dónde va. */
+    private var download: Deferred<File>? = null
+
+    @Volatile
+    private var downloaded = 0f
+
+    private fun startDownload(release: Release): Deferred<File> =
+        download?.takeIf { !it.isCancelled } ?: viewModelScope.async(Dispatchers.IO) {
+            downloaded = 0f
+            Updates.download(app, release) { downloaded = it }
+        }.also { download = it }
+
     fun installUpdate() = work("Descargando la versión nueva") {
+        val release = release ?: return@work
         updateError = null
         Updates.failure = null
-        try {
-            withContext(Dispatchers.IO) { Updates.install(app) { searching(it) } }
-            advance(null, "Instalando… Limpio se cerrará al terminar", canStop = false)
-            // Aquí Android cierra la app, salvo que falle o el usuario cancele.
-            // Play Protect a veces cierra su propia pregunta y Android se queda esperando: visto en un Galaxy A71.
-            withTimeoutOrNull(60_000) { snapshotFlow { Updates.failure }.first { it != null } }
-                ?: run { updateError = "Android no terminó de instalarla. Toca Actualizar otra vez." }
+        val file = try {
+            val job = startDownload(release)
+            while (!job.isCompleted) {
+                searching(downloaded)
+                withTimeoutOrNull(200) { job.join() }
+            }
+            job.await()
         } catch (e: IOException) {
             updateError = "No se pudo descargar. Revisa tu conexión e inténtalo de nuevo."
+            return@work
         }
+        if (shizuku == ShizukuState.LISTO) {
+            advance(null, "Instalando… Limpio se volverá a abrir solo", canStop = false)
+            Updates.installWithShizuku(app, file, reopen = true)
+        }
+        Updates.setWaiting(app, true)
+        advance(null, "Instalando… Limpio se cerrará. Toca el aviso para volver a entrar", canStop = false)
+        // La revisión de Play Protect a veces se cuelga y Android nunca responde (visto en un Galaxy A71),
+        // pero al volver a intentarlo pasa: se repite aquí para que no tenga que hacerlo el usuario.
+        repeat(3) {
+            Updates.asking = false
+            try {
+                withContext(Dispatchers.IO) { Updates.install(app, file) }
+            } catch (e: IOException) {
+                download = null // Si se borró la caché, hay que bajarla otra vez.
+                updateError = "No se pudo preparar la instalación. Toca Actualizar otra vez."
+                return@work
+            }
+            val answered = withTimeoutOrNull(20_000) { snapshotFlow { Updates.failure }.first { it != null } } != null
+            if (answered) return@work
+            if (Updates.asking) {
+                withTimeoutOrNull(120_000) { snapshotFlow { Updates.failure }.first { it != null } }
+                return@work
+            }
+        }
+        updateError = "Android no terminó de instalarla. Reinicia el celular y toca Actualizar otra vez."
     }
 
-    private fun format(bytes: Long) = Formatter.formatFileSize(app, bytes)
+    internal fun format(bytes: Long) = Formatter.formatFileSize(app, bytes)
 
     fun cleanCache() = work(CleanStep.MEDIR.label) {
         val start = SystemClock.elapsedRealtime()
@@ -615,7 +662,7 @@ class MainViewModel(private val app: Application) : AndroidViewModel(app) {
         (done + deleted) to (direct + deleted)
     }
 
-    private suspend fun <T> List<T>.whichWork(onDone: () -> Unit, action: (T) -> Boolean): List<T> =
+    internal suspend fun <T> List<T>.whichWork(onDone: () -> Unit, action: (T) -> Boolean): List<T> =
         zip(parallel(onDone) { !stopping && action(it) }).filter { it.second }.map { it.first }
 
     private suspend fun deleteFiles(
@@ -640,9 +687,6 @@ class MainViewModel(private val app: Application) : AndroidViewModel(app) {
         try {
             val (done, direct) = withContext(Dispatchers.IO) { action(chosen, System.currentTimeMillis(), counter("Borrando", total)) }
             val inTrash = done - direct
-            val paths = done.map { it.path }.toSet()
-            // El mismo archivo puede estar en varias secciones.
-            (listOf(deep, whatsApp, big, appFiles, review, compressible) + photos.values).forEach { it.remove(paths) }
             forgetFiles(done, inTrash.sumOf { it.size })
             record(picker.name, direct.sumOf { it.size })
             picker.message = listOfNotNull(
@@ -660,7 +704,10 @@ class MainViewModel(private val app: Application) : AndroidViewModel(app) {
         }
     }
 
-    private fun forgetFiles(gone: Collection<Item>, toTrash: Long) {
+    internal fun forgetFiles(gone: Collection<Item>, toTrash: Long) {
+        val paths = gone.map { it.path }.toSet()
+        // El mismo archivo puede estar en varias secciones.
+        (listOf(deep, whatsApp, big, appFiles, review, compressible) + photos.values).forEach { it.remove(paths) }
         analysis = analysis?.without(gone, storage.root.path, toTrash, storage.space())
     }
 

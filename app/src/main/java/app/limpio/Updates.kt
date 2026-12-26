@@ -14,6 +14,7 @@ import android.content.Intent
 import android.content.pm.PackageInstaller
 import android.net.Uri
 import android.os.Build
+import android.os.Process
 import android.provider.Settings
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
@@ -33,6 +34,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.launch
 import org.json.JSONObject
+import java.io.File
 import java.io.IOException
 import java.net.HttpURLConnection
 import java.net.URL
@@ -61,6 +63,10 @@ object Updates {
 
     /** Por qué no se instaló; lo escribe [UpdateReceiver]. */
     var failure by mutableStateOf<String?>(null)
+
+    /** Android está esperando que el usuario acepte en su propia ventana. */
+    @Volatile
+    var asking = false
 
     fun current(context: Context): String =
         context.packageManager.getPackageInfo(context.packageName, 0).versionName.orEmpty()
@@ -102,33 +108,67 @@ object Updates {
         return Release(json.getString("version"), json.getString("notas")).takeIf { isNewer(it.version, current(context)) }
     }
 
-    /**
-     * La descarga va directo al instalador de Android, que rechaza lo incompleto y lo que no lleve
-     * la misma firma. Si todo sale bien, Android cierra Limpio al terminar.
-     */
-    fun install(context: Context, onProgress: (Float) -> Unit = {}) {
+    /** Deja la versión en la carpeta temporal, donde también la puede leer Shizuku. Si ya estaba, no la baja otra vez. */
+    @Synchronized
+    fun download(context: Context, release: Release, onProgress: (Float) -> Unit = {}): File {
+        val folder = context.externalCacheDir ?: throw IOException("Sin almacenamiento")
+        val file = File(folder, "limpio-${release.version}.apk")
+        if (file.exists()) return file
+        folder.listFiles().orEmpty().filter { it.name.startsWith("limpio-") }.forEach { it.delete() }
+        val part = File(folder, "limpio-${release.version}.part")
         val connection = open("limpio.apk")
-        val installer = context.packageManager.packageInstaller
-        var id = 0
         try {
             val total = connection.contentLengthLong
-            val params = PackageInstaller.SessionParams(PackageInstaller.SessionParams.MODE_FULL_INSTALL)
-            params.setAppPackageName(context.packageName)
-            if (Build.VERSION.SDK_INT >= 31) params.setRequireUserAction(PackageInstaller.SessionParams.USER_ACTION_NOT_REQUIRED)
-            id = installer.createSession(params)
-            installer.openSession(id).use { session ->
-                session.openWrite("limpio", 0, total).use { output ->
-                    connection.inputStream.use { input ->
-                        val buffer = ByteArray(64 * 1024)
-                        var done = 0L
-                        while (true) {
-                            val read = input.read(buffer)
-                            if (read < 0) break
-                            output.write(buffer, 0, read)
-                            done += read
-                            onProgress(done.toFloat() / total)
-                        }
+            var done = 0L
+            connection.inputStream.use { input ->
+                part.outputStream().use { output ->
+                    val buffer = ByteArray(64 * 1024)
+                    while (true) {
+                        val read = input.read(buffer)
+                        if (read < 0) break
+                        output.write(buffer, 0, read)
+                        done += read
+                        onProgress(done.toFloat() / total)
                     }
+                }
+            }
+            if (done != total || !part.renameTo(file)) throw IOException("Descarga incompleta")
+            return file
+        } finally {
+            connection.disconnect()
+        }
+    }
+
+    /** La vía rápida: Play Protect lo revisa en un par de segundos. Si sale bien, Android cierra Limpio y no llega a volver. */
+    suspend fun installWithShizuku(context: Context, file: File, reopen: Boolean) {
+        try {
+            Shell.use(context) { it.update(file.path, Process.myUid() / 100_000, reopen) }
+        } catch (_: Exception) {
+            // Quien llama decide qué hacer si sigue vivo.
+        }
+    }
+
+    /**
+     * Sin Shizuku. Play Protect puede dejar la instalación esperando una hora y aplicarla de golpe, cerrando la app
+     * en pleno uso (visto en un Galaxy A71): por eso solo se usa si el usuario lo pide y se descarta la anterior.
+     * Se lo entrega al instalador de Android, que rechaza lo que no lleve la misma firma. El resultado llega a [UpdateReceiver]. */
+    fun install(context: Context, file: File) {
+        val installer = context.packageManager.packageInstaller
+        installer.mySessions.forEach { session ->
+            try {
+                installer.abandonSession(session.sessionId)
+            } catch (_: SecurityException) {
+                // Ya había terminado.
+            }
+        }
+        val params = PackageInstaller.SessionParams(PackageInstaller.SessionParams.MODE_FULL_INSTALL)
+        params.setAppPackageName(context.packageName)
+        if (Build.VERSION.SDK_INT >= 31) params.setRequireUserAction(PackageInstaller.SessionParams.USER_ACTION_NOT_REQUIRED)
+        val id = installer.createSession(params)
+        try {
+            installer.openSession(id).use { session ->
+                session.openWrite("limpio", 0, file.length()).use { output ->
+                    file.inputStream().use { it.copyTo(output) }
                     session.fsync(output)
                 }
                 val mutable = if (Build.VERSION.SDK_INT >= 31) PendingIntent.FLAG_MUTABLE else 0
@@ -139,11 +179,26 @@ object Updates {
                 )
             }
         } catch (e: Exception) {
-            if (id != 0) installer.abandonSession(id)
+            installer.abandonSession(id)
             throw e
-        } finally {
-            connection.disconnect()
         }
+    }
+
+    private fun prefs(context: Context) = context.getSharedPreferences("actualizaciones", Context.MODE_PRIVATE)
+
+    /** Anota que el usuario está esperando la versión nueva. Se guarda en el acto porque Android va a cerrar la app. */
+    fun setWaiting(context: Context, waiting: Boolean) {
+        prefs(context).edit().putBoolean("esperando", waiting).commit()
+    }
+
+    /** Si el usuario la pidió, el aviso sale encima de la pantalla para volver a entrar con un toque. */
+    fun tellUpdated(context: Context) {
+        if (!prefs(context).getBoolean("esperando", false)) return tell(context, "Limpio se actualizó a la versión ${current(context)}")
+        setWaiting(context, false)
+        notify(
+            context, NOTIFICATION_ID, NotificationChannel("lista", "Actualización terminada", NotificationManager.IMPORTANCE_HIGH),
+            "Listo: ya tienes la versión ${current(context)}. Toca para abrir Limpio",
+        )
     }
 
     fun tell(context: Context, message: String) = notify(
@@ -173,11 +228,15 @@ class UpdateService : JobService() {
     }
 
     /** Devuelve si hay que volver a intentarlo más tarde. */
-    private fun run(): Boolean {
+    private suspend fun run(): Boolean {
         val release = Updates.find(this) ?: return false
         if (Updates.appVisible) return true
-        if (Updates.canInstall(this)) Updates.install(this)
-        else Updates.tell(this, "Hay una versión nueva, la ${release.version}. Ábrela para instalarla")
+        Shell.await()
+        if (Shell.state(this) == ShizukuState.LISTO) {
+            val file = Updates.download(this, release)
+            if (Updates.appVisible) return true // Se abrió durante la descarga.
+            Updates.installWithShizuku(this, file, reopen = false)
+        } else Updates.tell(this, "Hay una versión nueva, la ${release.version}. Ábrela para instalarla")
         return false
     }
 }
@@ -188,11 +247,13 @@ class UpdateReceiver : BroadcastReceiver() {
     override fun onReceive(context: Context, intent: Intent) {
         if (intent.action == Intent.ACTION_MY_PACKAGE_REPLACED) {
             Alerts.schedule(context)
-            return Updates.tell(context, "Limpio se actualizó a la versión ${Updates.current(context)}")
+            context.externalCacheDir?.listFiles().orEmpty().filter { it.name.startsWith("limpio-") }.forEach { it.delete() }
+            return Updates.tellUpdated(context)
         }
         when (intent.getIntExtra(PackageInstaller.EXTRA_STATUS, PackageInstaller.STATUS_FAILURE)) {
             PackageInstaller.STATUS_SUCCESS -> Unit
             PackageInstaller.STATUS_PENDING_USER_ACTION -> {
+                Updates.asking = true
                 val confirm = intent.getParcelableExtra<Intent>(Intent.EXTRA_INTENT)
                 if (Updates.appVisible && confirm != null) context.startActivity(confirm.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
                 else Updates.tell(context, "Hay una versión nueva. Ábrela para instalarla")

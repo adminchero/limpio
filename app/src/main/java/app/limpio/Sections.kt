@@ -74,9 +74,19 @@ enum class Screen(
     ACTUALIZAR(
         "Actualizaciones", "Revisar", R.drawable.ic_update,
         listOf(
-            "¿Cómo se actualiza?" to "Una vez al día, si hay Wi-Fi, Limpio busca su versión nueva en GitHub y la instala cuando no la estás usando.",
+            "¿Cómo se actualiza?" to "Toca Actualizar. Con Shizuku activo tarda unos segundos y, además, Limpio se actualiza solo una vez al día, si hay Wi-Fi y no lo estás usando. Sin Shizuku, te avisa.",
             "¿Se pierden mis ajustes?" to "No. Se conservan los ajustes, el historial, los permisos y la papelera.",
             "¿Qué envía por internet?" to "Nada de tu celular. Limpio solo usa internet para buscar y descargar sus versiones.",
+        ),
+    ),
+    ARCHIVOS(
+        "Explorador", "Archivos", R.drawable.ic_files,
+        listOf(
+            "¿Cómo muevo o copio algo?" to "Mantenlo presionado, toca Mover o Copiar, abre la carpeta de destino y toca el botón de abajo.",
+            "¿Qué pasa si borro algo?" to "Va a la papelera $TRASH_DAYS días, salvo que elijas \"Borrar del todo\" o que esté en una tarjeta SD o un USB.",
+            "¿Cómo veo qué carpeta ocupa más?" to "En los tres puntos, toca \"Ver cuánto ocupa cada carpeta\". Se ordenan de la más pesada a la más liviana.",
+            "¿Por qué no puedo abrir Android/data?" to "Android la cierra a todas las apps. Con Shizuku, puedes ver lo que guarda cada una en Aplicaciones.",
+            "¿Qué no debo tocar?" to "Las carpetas que no reconozcas dentro de Android. Limpio no deja mover ni borrar las principales.",
         ),
     ),
     CACHE(

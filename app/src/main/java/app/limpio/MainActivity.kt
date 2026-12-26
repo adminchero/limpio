@@ -19,6 +19,7 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.DrawerValue
@@ -103,6 +104,8 @@ private fun App(model: MainViewModel) {
     val scope = rememberCoroutineScope()
 
     BackHandler(enabled = screen != Screen.INICIO) { screen = Screen.INICIO }
+    val explorer = model.explorer
+    BackHandler(enabled = screen == Screen.ARCHIVOS && (explorer.folder != null || explorer.searchOpen)) { explorer.back() }
     BackHandler(enabled = model.openApp != null) { model.closeApp() }
     BackHandler(enabled = drawer.isOpen) { scope.launch { drawer.close() } }
 
@@ -159,6 +162,7 @@ private fun App(model: MainViewModel) {
                     Screen.WHATSAPP -> FilesBar(model, model.whatsApp, model::deleteWhatsApp)
                     Screen.DUPLICADOS -> DuplicatesBar(model)
                     Screen.COMPRIMIR -> CompressBar(model)
+                    Screen.ARCHIVOS -> ExplorerBar(model)
                     Screen.DESLIZAR -> SwipeBar(model)
                     Screen.APPS -> AppsBar(model, days)
                     Screen.PAPELERA -> TrashBar(model)
@@ -169,9 +173,11 @@ private fun App(model: MainViewModel) {
             Column(Modifier.padding(insets).fillMaxSize()) {
                 (model.progress ?: model.scanProgress)?.let { WaitBar(it, model::stop) }
                 val openApp = model.openApp
-                key(screen, openApp) {
+                val inExplorer = screen == Screen.ARCHIVOS && openApp == null
+                key(screen, openApp, if (inExplorer) explorer.folder else null) {
                     LazyColumn(
                         Modifier.fillMaxSize(),
+                        state = if (inExplorer) explorer.scroll() else rememberLazyListState(),
                         contentPadding = PaddingValues(16.dp),
                         verticalArrangement = Arrangement.spacedBy(12.dp),
                     ) {
@@ -201,6 +207,7 @@ private fun App(model: MainViewModel) {
                             Screen.WHATSAPP -> whatsAppScreen(model)
                             Screen.DUPLICADOS -> duplicatesScreen(model)
                             Screen.COMPRIMIR -> compressScreen(model)
+                            Screen.ARCHIVOS -> explorerScreen(model)
                             Screen.DESLIZAR -> swipeScreen(model)
                             Screen.APPS -> appsScreen(model, days, onDays = {
                                 days = it

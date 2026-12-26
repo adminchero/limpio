@@ -12,4 +12,6 @@ interface IShellService {
     // Archivos de Android/data de una app, en el formato de AppFiles.encode().
     String appFiles(String root, String pkg) = 6;
     boolean deleteAppFile(String path) = 7;
+    // Instala la versión nueva de Limpio y, con "reopen", la abre. Devuelve lo que respondió Android.
+    String update(String path, int user, boolean reopen) = 8;
 }

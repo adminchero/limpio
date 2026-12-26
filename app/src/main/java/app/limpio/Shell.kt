@@ -45,7 +45,7 @@ object Shell {
                 .daemon(false)
                 .processNameSuffix("shell")
                 .tag("shell")
-                .version(5)
+                .version(6)
             val binder = CompletableDeferred<IBinder>()
             val connection = object : ServiceConnection {
                 override fun onServiceConnected(name: ComponentName, service: IBinder) {

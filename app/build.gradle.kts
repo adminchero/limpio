@@ -13,8 +13,8 @@ android {
         applicationId = "app.limpio"
         minSdk = 30
         targetSdk = 36
-        versionCode = 12
-        versionName = "5.4"
+        versionCode = 13
+        versionName = "5.5"
     }
     buildTypes {
         release { signingConfig = signingConfigs.getByName("debug") }

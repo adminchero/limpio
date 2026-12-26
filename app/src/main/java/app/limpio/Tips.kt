@@ -24,8 +24,8 @@ const val UNUSED_DAYS = 90
 private const val MB = 1_000_000L
 private const val GB = 1_000_000_000L
 
-/** Recomendación que lleva a [screen], o al detalle de la app [pkg]. */
-data class Tip(val screen: Screen, val title: String, val detail: String, val pkg: String? = null)
+/** Recomendación que lleva a [screen], o al detalle de la app [pkg]. [logo] es la app cuyo logo se muestra. */
+data class Tip(val screen: Screen, val title: String, val detail: String, val pkg: String? = null, val logo: String? = pkg)
 
 /**
  * [overheated]: Android ya bajó el rendimiento por calor, aunque la batería no esté tan caliente.
@@ -66,7 +66,7 @@ fun tips(
             "Si ya no las necesitas, desinstálalas.",
         ))
         apps.find { it.pkg == "com.whatsapp" && it.total >= 2 * GB }?.let {
-            add(it.total to Tip(Screen.WHATSAPP, "WhatsApp ocupa ${size(it.total)}", "Empieza por los videos recibidos hace más de un año."))
+            add(it.total to Tip(Screen.WHATSAPP, "WhatsApp ocupa ${size(it.total)}", "Empieza por los videos recibidos hace más de un año.", logo = it.pkg))
         }
         apps.filter { it.removable && it.pkg != "com.whatsapp" && it.total >= 5 * GB }.maxByOrNull { it.total }?.let {
             add(it.total to Tip(Screen.APPS, "${it.label} ocupa ${size(it.total)}", "Mira qué guarda y borra lo que no necesites.", it.pkg))
@@ -89,7 +89,7 @@ fun TipList(tips: List<Tip>, onOpen: (Tip) -> Unit) {
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(16.dp),
                 ) {
-                    if (tip.pkg != null) AppIcon(tip.pkg) else Box(Modifier.size(48.dp), contentAlignment = Alignment.Center) {
+                    if (tip.logo != null) AppIcon(tip.logo) else Box(Modifier.size(48.dp), contentAlignment = Alignment.Center) {
                         Icon(painterResource(tip.screen.icon), contentDescription = null, tint = MaterialTheme.colorScheme.primary)
                     }
                     Column(Modifier.weight(1f)) {

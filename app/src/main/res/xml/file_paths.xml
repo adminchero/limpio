@@ -2,4 +2,8 @@
     <external-path
         name="archivos"
         path="." />
+    <!-- Tarjeta SD y USB. -->
+    <root-path
+        name="externos"
+        path="storage/" />
 </paths>

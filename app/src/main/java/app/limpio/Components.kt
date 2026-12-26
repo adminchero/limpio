@@ -228,14 +228,15 @@ private fun FileIcon(path: String) {
     }
 }
 
-/** Abre el archivo con la app que elija Android y le da permiso para leer solo ese. */
-fun openFile(context: Context, path: String) {
+fun mimeType(path: String) =
+    MimeTypeMap.getSingleton().getMimeTypeFromExtension(File(path).extension.lowercase()) ?: "*/*"
+
+/** Abre el archivo con la app que elija Android, o la que elija el usuario si [choose], y le da permiso para leer solo ese. */
+fun openFile(context: Context, path: String, choose: Boolean = false) {
     val uri = FileProvider.getUriForFile(context, context.packageName + ".archivos", File(path))
-    val type = MimeTypeMap.getSingleton().getMimeTypeFromExtension(File(path).extension.lowercase()) ?: "*/*"
+    val intent = Intent(Intent.ACTION_VIEW).setDataAndType(uri, mimeType(path)).addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
     try {
-        context.startActivity(
-            Intent(Intent.ACTION_VIEW).setDataAndType(uri, type).addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
-        )
+        context.startActivity(if (choose) Intent.createChooser(intent, null) else intent)
     } catch (_: ActivityNotFoundException) {
         Toast.makeText(context, "No hay ninguna app para abrir este archivo", Toast.LENGTH_SHORT).show()
     }
@@ -391,47 +392,45 @@ fun DeleteButton(
     onDelete: (permanent: Boolean) -> Unit,
 ) {
     var asking by remember { mutableStateOf(false) }
-    var permanent by remember { mutableStateOf(false) }
-    Button(
-        onClick = {
-            permanent = onlyDirect
-            asking = true
-        },
-        enabled = enabled,
-        modifier = Modifier.fillMaxWidth(),
-    ) { Text("Borrar") }
-    if (asking) {
-        AlertDialog(
-            onDismissRequest = { asking = false },
-            title = { Text("¿Borrar ${count(count, "elemento", "elementos")} (${size(bytes)})?") },
-            text = {
-                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                    Text(
-                        if (permanent) "Se borrarán del todo y no se podrán recuperar."
-                        else "Lo marcado irá a la papelera $TRASH_DAYS días. El espacio se libera cuando la vacíes o al terminar ese plazo."
-                    )
-                    if (note.isNotEmpty()) Text(note)
-                    if (!onlyDirect) {
-                        Row(
-                            Modifier.fillMaxWidth().toggleable(permanent, role = Role.Switch) { permanent = it },
-                            verticalAlignment = Alignment.CenterVertically,
-                        ) {
-                            Column(Modifier.weight(1f)) {
-                                Text("Borrar del todo", style = MaterialTheme.typography.titleSmall)
-                                Text("Libera el espacio ahora")
-                            }
-                            Switch(checked = permanent, onCheckedChange = null)
+    Button(onClick = { asking = true }, enabled = enabled, modifier = Modifier.fillMaxWidth()) { Text("Borrar") }
+    if (asking) DeleteDialog(
+        "¿Borrar ${count(count, "elemento", "elementos")} (${size(bytes)})?", note, onlyDirect, { asking = false }, onDelete,
+    )
+}
+
+@Composable
+fun DeleteDialog(title: String, note: String, onlyDirect: Boolean, onClose: () -> Unit, onDelete: (permanent: Boolean) -> Unit) {
+    var permanent by remember { mutableStateOf(onlyDirect) }
+    AlertDialog(
+        onDismissRequest = onClose,
+        title = { Text(title) },
+        text = {
+            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                Text(
+                    if (permanent) "Se borrarán del todo y no se podrán recuperar."
+                    else "Lo marcado irá a la papelera $TRASH_DAYS días. El espacio se libera cuando la vacíes o al terminar ese plazo."
+                )
+                if (note.isNotEmpty()) Text(note)
+                if (!onlyDirect) {
+                    Row(
+                        Modifier.fillMaxWidth().toggleable(permanent, role = Role.Switch) { permanent = it },
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Column(Modifier.weight(1f)) {
+                            Text("Borrar del todo", style = MaterialTheme.typography.titleSmall)
+                            Text("Libera el espacio ahora")
                         }
+                        Switch(checked = permanent, onCheckedChange = null)
                     }
                 }
-            },
-            confirmButton = {
-                TextButton(onClick = {
-                    asking = false
-                    onDelete(permanent)
-                }) { Text("Borrar") }
-            },
-            dismissButton = { TextButton(onClick = { asking = false }) { Text("Cancelar") } },
-        )
-    }
+            }
+        },
+        confirmButton = {
+            TextButton(onClick = {
+                onClose()
+                onDelete(permanent)
+            }) { Text("Borrar") }
+        },
+        dismissButton = { TextButton(onClick = onClose) { Text("Cancelar") } },
+    )
 }
