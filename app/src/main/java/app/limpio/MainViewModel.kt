@@ -1,6 +1,7 @@
 package app.limpio
 
 import android.app.Application
+import android.content.Context
 import android.os.PowerManager
 import android.os.Process
 import android.os.SystemClock
@@ -12,6 +13,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.runtime.snapshotFlow
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.flow.first
@@ -21,12 +23,40 @@ import kotlinx.coroutines.withTimeoutOrNull
 import rikka.shizuku.Shizuku
 import java.io.File
 import java.io.IOException
+import java.util.concurrent.atomic.AtomicInteger
+
+private const val KEPT = "conservadas"
+private const val COMPRESSED = "comprimidas"
+
+/** Identifica un archivo ya comprimido; si luego cambia, deja de coincidir. */
+fun Item.mark() = "$size|$path"
 
 /** [apps] y [files] son null mientras se miden o si falta su permiso. */
 data class Analysis(val space: Space, val apps: List<AppUsage>?, val files: FileScan?, val trash: Long)
 
-/** [startedAt] usa el reloj de [SystemClock.elapsedRealtime]. */
-data class CleanProgress(val step: CleanStep, val fraction: Float, val startedAt: Long)
+/**
+ * Descuenta lo que se acaba de quitar, para no medir todo el celular otra vez.
+ * [root] es la carpeta del almacenamiento y [toTrash], lo que pasó a la papelera.
+ */
+fun Analysis.without(gone: Collection<Item>, root: String, toTrash: Long, space: Space): Analysis {
+    val paths = gone.map { it.path }.toSet()
+    val (inAndroid, own) = gone.partition { it.path.startsWith("$root/Android/") }
+    val byKind = own.groupBy { Kind.of(it.path) }.mapValues { (_, items) -> items.sumOf { it.size } }
+    // Android/media/<app>/…
+    val byApp = inAndroid.groupBy { it.path.removePrefix("$root/Android/").split('/').getOrNull(1) }
+        .mapValues { (_, items) -> items.sumOf { it.size } }
+    return Analysis(
+        space = space,
+        apps = apps?.map { app -> byApp[app.pkg]?.let { app.copy(data = (app.data - it).coerceAtLeast(app.cache)) } ?: app },
+        files = files?.let { scan ->
+            FileScan(
+                scan.byKind.mapValues { (kind, bytes) -> (bytes - (byKind[kind] ?: 0)).coerceAtLeast(0) },
+                scan.biggest.filter { it.path !in paths },
+            )
+        },
+        trash = trash + toTrash,
+    )
+}
 
 /**
  * Lista de grupos con elementos marcables. [groups] es null mientras no se haya buscado.
@@ -84,10 +114,14 @@ class MainViewModel(private val app: Application) : AndroidViewModel(app) {
 
     var analysis by mutableStateOf<Analysis?>(null)
         private set
-    var scanning by mutableStateOf(false)
+    /** Avance de la medición del celular; null si no se está midiendo. */
+    var scanProgress by mutableStateOf<Progress?>(null)
         private set
-    var working by mutableStateOf(false)
+    /** Avance de lo que pidió el usuario; null si no hay nada en marcha. */
+    var progress by mutableStateOf<Progress?>(null)
         private set
+    val scanning get() = scanProgress != null
+    val working get() = progress != null
     var usageAccess by mutableStateOf(storage.hasUsageAccess())
         private set
     var fileAccess by mutableStateOf(storage.hasFileAccess())
@@ -95,9 +129,6 @@ class MainViewModel(private val app: Application) : AndroidViewModel(app) {
     var shizuku by mutableStateOf(ShizukuState.NO_INSTALADO)
         private set
     var auto by mutableStateOf(AutoClean.isEnabled(app))
-        private set
-    /** null si no se está borrando la caché. */
-    var cleanProgress by mutableStateOf<CleanProgress?>(null)
         private set
     /** Android ya está bajando el rendimiento por calor. */
     var overheated by mutableStateOf(false)
@@ -112,14 +143,12 @@ class MainViewModel(private val app: Application) : AndroidViewModel(app) {
     val deep = Picker("Limpieza profunda")
     val whatsApp = Picker("WhatsApp")
     val big = Picker("Archivos grandes")
+    val review = Picker("Revisar deslizando")
+    val compressible = Picker("Comprimir")
     val photos = PhotoKind.entries.associateWith {
         Picker("Fotos: ${it.title.lowercase()}", minItems = if (it == PhotoKind.PARECIDAS) 2 else 1)
     }
     var photoKind by mutableStateOf(PhotoKind.PARECIDAS)
-
-    /** null si no se están comparando fotos. */
-    var photoProgress by mutableStateOf<Float?>(null)
-        private set
 
     private val log = History(app)
     var history by mutableStateOf(log.events())
@@ -157,8 +186,6 @@ class MainViewModel(private val app: Application) : AndroidViewModel(app) {
         private set
     var checkingUpdate by mutableStateOf(false)
         private set
-    var updateProgress by mutableStateOf<Float?>(null)
-        private set
     var updateError by mutableStateOf<String?>(null)
         private set
     var canInstall by mutableStateOf(Updates.canInstall(app))
@@ -192,7 +219,7 @@ class MainViewModel(private val app: Application) : AndroidViewModel(app) {
     fun onResume() {
         refreshShizuku()
         degrees = batteryDegrees(app)
-        overheated = app.getSystemService(PowerManager::class.java).currentThermalStatus >= PowerManager.THERMAL_STATUS_SEVERE
+        overheated = isHot()
         usageAccess = storage.hasUsageAccess()
         fileAccess = storage.hasFileAccess()
         canInstall = Updates.canInstall(app)
@@ -203,30 +230,65 @@ class MainViewModel(private val app: Application) : AndroidViewModel(app) {
     fun analyze() {
         if (scan?.isActive == true) return
         scan = viewModelScope.launch {
-            scanning = true
+            val start = Progress("Midiendo tu celular", 0f)
+            scanProgress = start
             withContext(Dispatchers.IO) {
                 if (fileAccess) record("Papelera, a los $TRASH_DAYS días", storage.trash.purge(System.currentTimeMillis()))
                 val trashSize = if (fileAccess) storage.trash.size() else 0
                 analysis = Analysis(storage.space(), analysis?.apps, analysis?.files, trashSize)
-                analysis = analysis?.copy(apps = if (usageAccess) storage.apps() else null)
+                // Se mide antes de copiar: mientras tanto se puede haber borrado algo.
+                val apps = if (usageAccess) storage.apps { scanProgress = start.copy(fraction = it / 2) } else null
+                analysis = analysis?.copy(apps = apps)
                 analysis?.apps?.let { apps ->
                     val today = dayOf(System.currentTimeMillis())
                     log.saveSizes(apps, today)
                     growth = log.growth(apps, today)
                 }
-                analysis = analysis?.copy(files = if (fileAccess) storage.files() else null)
+                val files = if (fileAccess) storage.files { scanProgress = start.copy(fraction = it?.let { f -> 0.5f + f / 2 }) } else null
+                analysis = analysis?.copy(files = files)
             }
-            scanning = false
+            scanProgress = null
         }
     }
 
-    private fun work(block: suspend () -> Unit) {
+    /** [label] dice en la barra de espera qué se está haciendo. */
+    private fun work(label: String, canStop: Boolean = true, block: suspend () -> Unit) {
         if (working) return
+        stopping = false
+        progress = Progress(label, canStop = canStop)
         viewModelScope.launch {
-            working = true
-            block()
-            working = false
+            try {
+                block()
+            } catch (_: CancellationException) {
+                // El usuario canceló una búsqueda: queda lo que había antes.
+            }
+            progress = null
         }
+    }
+
+    @Volatile
+    private var stopping = false
+
+    /** Las búsquedas se abandonan. Al borrar, se termina el archivo en curso y se cuenta lo ya hecho. */
+    fun stop() {
+        stopping = true
+        progress = progress?.copy(label = "Deteniendo…", canStop = false)
+    }
+
+    private fun advance(fraction: Float?, label: String? = null, canStop: Boolean = true) {
+        if (!stopping) progress = progress?.let { it.copy(label = label ?: it.label, fraction = fraction, canStop = canStop) }
+    }
+
+    /** Avance de algo que se puede abandonar a la mitad sin consecuencias. */
+    private fun searching(fraction: Float?) {
+        if (stopping) throw CancellationException()
+        advance(fraction)
+    }
+
+    /** Cuenta los elementos terminados de [total]; se puede llamar desde varios hilos. */
+    private fun counter(verb: String, total: Int): () -> Unit {
+        val done = AtomicInteger()
+        return { done.incrementAndGet().let { advance(it.toFloat() / total, "$verb: $it de $total") } }
     }
 
     private fun record(what: String, bytes: Long) {
@@ -253,12 +315,12 @@ class MainViewModel(private val app: Application) : AndroidViewModel(app) {
         }
     }
 
-    fun installUpdate() = work {
+    fun installUpdate() = work("Descargando la versión nueva") {
         updateError = null
         Updates.failure = null
-        updateProgress = 0f
         try {
-            withContext(Dispatchers.IO) { Updates.install(app) { updateProgress = it } }
+            withContext(Dispatchers.IO) { Updates.install(app) { searching(it) } }
+            advance(null, "Instalando… Limpio se cerrará al terminar", canStop = false)
             // Aquí Android cierra la app, salvo que falle o el usuario cancele.
             // Play Protect a veces cierra su propia pregunta y Android se queda esperando: visto en un Galaxy A71.
             withTimeoutOrNull(60_000) { snapshotFlow { Updates.failure }.first { it != null } }
@@ -266,27 +328,26 @@ class MainViewModel(private val app: Application) : AndroidViewModel(app) {
         } catch (e: IOException) {
             updateError = "No se pudo descargar. Revisa tu conexión e inténtalo de nuevo."
         }
-        updateProgress = null
     }
 
     private fun format(bytes: Long) = Formatter.formatFileSize(app, bytes)
 
-    fun cleanCache() = work {
+    fun cleanCache() = work(CleanStep.MEDIR.label) {
         val start = SystemClock.elapsedRealtime()
         cacheMessage = null
-        cleanProgress = CleanProgress(CleanStep.MEDIR, 0f, start)
         cacheMessage = try {
             val result = CacheCleaner.clean(app) { step, done ->
-                cleanProgress = CleanProgress(step, step.total(done), start)
+                if (step == CleanStep.MEDIR) searching(step.total(done)) else advance(step.total(done), step.label, canStop = false)
             }
             analysis = analysis?.copy(space = storage.space(), apps = result.apps)
             history = log.events()
             val seconds = (SystemClock.elapsedRealtime() - start) / 1000
             "Limpieza completa: se liberaron ${format(result.freed)} en $seconds segundos"
+        } catch (_: CancellationException) {
+            "Cancelaste antes de borrar nada"
         } catch (e: Exception) {
             "No se pudo borrar la caché: ${e.message}"
         }
-        cleanProgress = null
     }
 
     fun enableAuto(enabled: Boolean) {
@@ -296,10 +357,11 @@ class MainViewModel(private val app: Application) : AndroidViewModel(app) {
 
     // Limpieza profunda, WhatsApp y papelera
 
-    fun scanDeep() = work {
+    fun scanDeep() = work("Buscando archivos residuales") {
         deep.message = null
-        val found = withContext(Dispatchers.IO) { storage.junk() }.toMutableMap()
+        val found = withContext(Dispatchers.IO) { storage.junk(::searching) }.toMutableMap()
         if (shizuku == ShizukuState.LISTO) {
+            advance(null, "Revisando los datos de apps desinstaladas", canStop = false)
             try {
                 found[Junk.RESTOS_PRIVADOS] = Shell.use(app) { storage.privateLeftovers(it) }
             } catch (e: Exception) {
@@ -313,31 +375,165 @@ class MainViewModel(private val app: Application) : AndroidViewModel(app) {
         })
     }
 
-    fun scanWhatsApp() = work {
+    fun scanWhatsApp() = work("Buscando archivos de WhatsApp") {
         whatsApp.message = null
-        whatsApp.load(withContext(Dispatchers.IO) { storage.whatsApp() })
+        whatsApp.load(withContext(Dispatchers.IO) { storage.whatsApp(::searching) })
     }
 
-    fun scanPhotos() = work {
-        photoProgress = 0f
+    fun scanPhotos() = work("Comparando tus fotos") {
         val found = withContext(Dispatchers.Default) {
-            val all = storage.photos { photoProgress = it }
+            val all = storage.photos(::searching)
             listOf(similarPhotos(all), blurryPhotos(all), screenshots(all))
         }
         photos.values.zip(found).forEach { (picker, groups) ->
             picker.message = null
             picker.load(groups)
         }
-        photoProgress = null
     }
 
-    fun deletePhotos(permanent: Boolean) = remove(photos.getValue(photoKind)) { groups, batch ->
-        deleteFiles(groups.flatMap { it.items }, permanent, batch)
+    fun deletePhotos(permanent: Boolean) = remove(photos.getValue(photoKind)) { groups, batch, onDone ->
+        deleteFiles(groups.flatMap { it.items }, permanent, batch, onDone)
     }
 
-    fun scanBig() = work {
+    fun scanBig() = work("Buscando archivos grandes") {
         big.message = null
-        big.load(withContext(Dispatchers.IO) { storage.bigFiles() })
+        big.load(withContext(Dispatchers.IO) { storage.bigFiles(::searching) })
+    }
+
+    // Revisar deslizando
+
+    private val prefs = app.getSharedPreferences("fotos", Context.MODE_PRIVATE)
+
+    /** Rutas ya decididas, en orden, para poder deshacer. */
+    private var decided by mutableStateOf<List<String>>(emptyList())
+    private var kept by mutableStateOf(prefs.getStringSet(KEPT, null).orEmpty())
+    var reviewHeaviest by mutableStateOf(false)
+        private set
+    val reviewPending by derivedStateOf {
+        val seen = decided.toSet()
+        review.groups.orEmpty().flatMap { it.items }.filter { it.path !in seen }
+    }
+    val canUndo get() = decided.isNotEmpty()
+    val hasKept get() = kept.isNotEmpty()
+
+    fun scanReview() = work("Buscando fotos y videos") {
+        val found = withContext(Dispatchers.IO) { storage.photosAndVideos(::searching) }.filter { it.path !in kept }
+        review.message = null
+        decided = emptyList()
+        review.load(listOf(ItemGroup("todo", "", "", found)))
+        sortReview(reviewHeaviest)
+    }
+
+    fun sortReview(heaviest: Boolean) {
+        reviewHeaviest = heaviest
+        review.groups = review.groups?.map { group ->
+            group.copy(items = if (heaviest) group.items.sortedByDescending { it.size } else group.items.sortedBy { it.modified })
+        }
+    }
+
+    fun decide(item: Item, delete: Boolean) {
+        if (working || item.path in decided) return
+        decided = decided + item.path
+        if (delete) review.set(listOf(item.path), true) else keep(kept + item.path)
+    }
+
+    fun undoDecision() {
+        val last = decided.last()
+        decided = decided.dropLast(1)
+        review.set(listOf(last), false)
+        keep(kept - last)
+    }
+
+    fun forgetKept() {
+        keep(emptySet())
+        scanReview()
+    }
+
+    private fun keep(paths: Set<String>) {
+        kept = paths
+        prefs.edit().putStringSet(KEPT, paths).apply()
+    }
+
+    fun deleteReview(permanent: Boolean) = remove(review) { groups, batch, onDone ->
+        deleteFiles(groups.flatMap { it.items }, permanent, batch, onDone).also { (done, _) ->
+            val gone = done.map { it.path }.toSet()
+            withContext(Dispatchers.Main) { decided = decided.filter { it !in gone } }
+        }
+    }
+
+    // Comprimir
+
+    fun scanCompressible() = work("Buscando fotos y videos pesados") {
+        val (images, videos) = withContext(Dispatchers.IO) {
+            storage.compressible(prefs.getStringSet(COMPRESSED, null).orEmpty(), ::searching)
+        }
+        compressible.message = null
+        compressible.load(listOf(
+            ItemGroup(
+                "videos", "Videos",
+                "Bajarían de ${format(videos.keys.sumOf { it.size })} a unos ${format(videos.values.sum())}. Es donde más se gana.",
+                videos.keys.sortedByDescending { it.size - videos.getValue(it) },
+            ),
+            ItemGroup("fotos", "Fotos", "Cuánto baja cada una depende de la foto. Las que casi no bajan se dejan igual.", images.sortedByDescending { it.size }),
+        ).filter { it.items.isNotEmpty() })
+    }
+
+    /** De una en una: dos videos a la vez no van más rápido y calientan más. */
+    fun compress() = work("Preparando la compresión") {
+        val chosen = compressible.groups.orEmpty().flatMap { it.items }.filter { it.path in compressible.selected }
+        val total = chosen.sumOf { it.size }
+        val batch = System.currentTimeMillis()
+        val done = mutableMapOf<Item, Long>()
+        val same = mutableListOf<Item>()
+        var finished = 0L
+        var reason: String? = null
+        for ((index, item) in chosen.withIndex()) {
+            reason = when {
+                stopping -> "Cancelaste"
+                isHot() -> "Se detuvo porque el celular está muy caliente"
+                storage.space().free < item.size + 200_000_000 -> "Se detuvo porque falta espacio para trabajar: vacía la papelera"
+                else -> null
+            }
+            if (reason != null) break
+            val label = "Comprimiendo: ${index + 1} de ${chosen.size}"
+            advance(finished.toFloat() / total, label)
+            val size = withContext(Dispatchers.IO) {
+                compressOne(item, batch) { advance((finished + it * item.size) / total, label) }
+            }
+            if (size != null) done[item] = size else if (!stopping) same += item
+            finished += item.size
+        }
+        if (stopping) reason = "Cancelaste"
+        val marks = done.map { (item, size) -> item.copy(size = size).mark() } + same.map { it.mark() }
+        prefs.edit().putStringSet(COMPRESSED, prefs.getStringSet(COMPRESSED, null).orEmpty() + marks).apply()
+        forgetFiles(done.map { (item, size) -> item.copy(size = item.size - size) }, done.keys.sumOf { it.size })
+        compressible.remove((done.keys + same).map { it.path }.toSet())
+        compressible.message = listOfNotNull(
+            reason,
+            if (done.isEmpty()) "No se cambió ningún archivo"
+            else "${count(done.size, "archivo bajó", "archivos bajaron")} de ${format(done.keys.sumOf { it.size })} a ${format(done.values.sum())}. " +
+                "Los originales están en la papelera: el espacio se libera al vaciarla",
+            if (same.isEmpty()) null else "${same.size} sin cambios, porque casi no bajaban o no se pudieron comprimir bien",
+        ).joinToString(". ")
+    }
+
+    private fun isHot() =
+        app.getSystemService(PowerManager::class.java).currentThermalStatus >= PowerManager.THERMAL_STATUS_SEVERE
+
+    /** Devuelve el tamaño nuevo, o null si el archivo se dejó como estaba. */
+    private suspend fun compressOne(item: Item, batch: Long, onProgress: (Float) -> Unit): Long? {
+        val file = File(item.path)
+        // Si Limpio se cerrara a la mitad, la limpieza profunda lo encuentra como temporal.
+        val temp = File(file.parentFile, ".limpio-${file.name}.tmp")
+        return try {
+            val ok = if (Kind.of(item.path) == Kind.VIDEOS) compressVideo(app, file, temp, onProgress) { stopping } else compressPhoto(file, temp)
+            val size = temp.length()
+            if (ok && file.length() == item.size && worthReplacing(item.size, size) && storage.trash.replace(file, temp, batch)) size else null
+        } catch (_: Exception) {
+            null
+        } finally {
+            temp.delete()
+        }
     }
 
     fun openApp(pkg: String) {
@@ -353,7 +549,7 @@ class MainViewModel(private val app: Application) : AndroidViewModel(app) {
         openApp = null
     }
 
-    fun scanApp() = work {
+    fun scanApp() = work("Buscando los archivos de la app", canStop = false) {
         val pkg = openApp ?: return@work
         appFiles.message = null
         var files = withContext(Dispatchers.IO) { storage.mediaFiles(pkg) }
@@ -376,49 +572,42 @@ class MainViewModel(private val app: Application) : AndroidViewModel(app) {
         else -> false
     }
 
-    fun loadTrash() = work { reloadTrash() }
+    fun loadTrash() = work("Abriendo la papelera", canStop = false) { reloadTrash() }
 
     private suspend fun reloadTrash() {
         trash.load(withContext(Dispatchers.IO) { storage.trash.groups(System.currentTimeMillis()) })
     }
 
-    fun deleteDeep(permanent: Boolean) = remove(deep) { groups, batch ->
-        val done = mutableSetOf<Item>()
-        val direct = mutableSetOf<Item>()
-        groups.filter { it.key != Junk.RESTOS_PRIVADOS.name }.forEach { group ->
-            val junk = Junk.valueOf(group.key)
-            for (item in group.items) {
-                val file = File(item.path)
-                val ok = when {
-                    junk == Junk.VACIAS -> deleteEmptyFolder(file)
-                    junk.direct || permanent -> file.deleteRecursively()
-                    else -> storage.trash.move(file, batch)
-                }
-                if (ok) done += item
-                if (ok && (junk.direct || permanent)) direct += item
+    fun deleteDeep(permanent: Boolean) = remove(deep) { groups, batch, onDone ->
+        val (private, shared) = groups.flatMap { group -> group.items.map { Junk.valueOf(group.key) to it } }
+            .partition { (junk, _) -> junk == Junk.RESTOS_PRIVADOS }
+        val done = shared.whichWork(onDone) { (junk, item) ->
+            val file = File(item.path)
+            when {
+                junk == Junk.VACIAS -> deleteEmptyFolder(file)
+                junk.direct || permanent -> file.deleteRecursively()
+                else -> storage.trash.move(file, batch)
             }
         }
-        groups.find { it.key == Junk.RESTOS_PRIVADOS.name }?.let { group ->
-            val deleted = Shell.use(app) { shell -> group.items.filter { shell.deleteLeftover(it.path) } }
-            done += deleted
-            direct += deleted
-        }
-        done to direct
+        val leftovers = if (private.isEmpty()) emptyList()
+        else Shell.use(app) { shell -> private.filter { (_, item) -> !stopping && shell.deleteLeftover(item.path).also { onDone() } } }
+        val direct = done.filter { (junk, _) -> junk.direct || permanent } + leftovers
+        (done + leftovers).map { it.second }.toSet() to direct.map { it.second }.toSet()
     }
 
-    fun deleteWhatsApp(permanent: Boolean) = remove(whatsApp) { groups, batch ->
-        deleteFiles(groups.flatMap { it.items }, permanent, batch)
+    fun deleteWhatsApp(permanent: Boolean) = remove(whatsApp) { groups, batch, onDone ->
+        deleteFiles(groups.flatMap { it.items }, permanent, batch, onDone)
     }
 
-    fun deleteBig(permanent: Boolean) = remove(big) { groups, batch ->
-        deleteFiles(groups.flatMap { it.items }, permanent, batch)
+    fun deleteBig(permanent: Boolean) = remove(big) { groups, batch, onDone ->
+        deleteFiles(groups.flatMap { it.items }, permanent, batch, onDone)
     }
 
-    fun deleteAppFiles(permanent: Boolean) = remove(appFiles) { groups, batch ->
+    fun deleteAppFiles(permanent: Boolean) = remove(appFiles) { groups, batch, onDone ->
         val (private, shared) = groups.flatMap { it.items }.partition { isAppDataFile(it.path) }
-        val (done, direct) = deleteFiles(shared, permanent, batch)
+        val (done, direct) = deleteFiles(shared, permanent, batch, onDone)
         val deleted = if (private.isEmpty()) emptySet()
-        else Shell.use(app) { shell -> private.filter { shell.deleteAppFile(it.path) } }.toSet()
+        else Shell.use(app) { shell -> private.filter { !stopping && shell.deleteAppFile(it.path).also { onDone() } } }.toSet()
         appFilesTotal = appFilesTotal?.let { total ->
             val gone = done + deleted
             total.copy(count = total.count - gone.size, bytes = total.bytes - gone.sumOf { it.size })
@@ -426,69 +615,83 @@ class MainViewModel(private val app: Application) : AndroidViewModel(app) {
         (done + deleted) to (direct + deleted)
     }
 
-    private fun deleteFiles(items: List<Item>, permanent: Boolean, batch: Long): Pair<Set<Item>, Set<Item>> {
-        val done = items.filter {
+    private suspend fun <T> List<T>.whichWork(onDone: () -> Unit, action: (T) -> Boolean): List<T> =
+        zip(parallel(onDone) { !stopping && action(it) }).filter { it.second }.map { it.first }
+
+    private suspend fun deleteFiles(
+        items: List<Item>, permanent: Boolean, batch: Long, onDone: () -> Unit,
+    ): Pair<Set<Item>, Set<Item>> {
+        val done = items.whichWork(onDone) {
             val file = File(it.path)
             if (permanent) file.delete() else storage.trash.move(file, batch)
         }.toSet()
         return done to if (permanent) done else emptySet()
     }
 
-    /** [action] recibe solo lo marcado y devuelve lo que quitó y, de eso, lo que borró del todo. */
+    /** [action] recibe solo lo marcado, avisa por cada elemento terminado y devuelve lo que quitó y, de eso, lo que borró del todo. */
     private fun remove(
         picker: Picker,
-        action: suspend (List<ItemGroup>, Long) -> Pair<Set<Item>, Set<Item>>,
-    ) = work {
+        action: suspend (List<ItemGroup>, Long, () -> Unit) -> Pair<Set<Item>, Set<Item>>,
+    ) = work("Preparando el borrado") {
         val chosen = picker.groups.orEmpty()
             .map { group -> group.copy(items = group.items.filter { it.path in picker.selected }) }
             .filter { it.items.isNotEmpty() }
         val total = chosen.sumOf { it.items.size }
         try {
-            val (done, direct) = withContext(Dispatchers.IO) { action(chosen, System.currentTimeMillis()) }
+            val (done, direct) = withContext(Dispatchers.IO) { action(chosen, System.currentTimeMillis(), counter("Borrando", total)) }
             val inTrash = done - direct
             val paths = done.map { it.path }.toSet()
             // El mismo archivo puede estar en varias secciones.
-            (listOf(deep, whatsApp, big, appFiles) + photos.values).forEach { it.remove(paths) }
+            (listOf(deep, whatsApp, big, appFiles, review, compressible) + photos.values).forEach { it.remove(paths) }
+            forgetFiles(done, inTrash.sumOf { it.size })
             record(picker.name, direct.sumOf { it.size })
             picker.message = listOfNotNull(
                 if (direct.isEmpty()) null else "Se liberaron ${format(direct.sumOf { it.size })}",
                 if (inTrash.isEmpty()) null else "${format(inTrash.sumOf { it.size })} están en la papelera",
-                if (done.size == total) null else "${total - done.size} no se pudieron borrar",
+                when {
+                    done.size == total -> null
+                    stopping -> "Cancelaste: ${total - done.size} quedaron sin borrar"
+                    else -> "${total - done.size} no se pudieron borrar"
+                },
             ).joinToString(". ")
         } catch (e: Exception) {
             picker.message = "La limpieza se interrumpió: ${e.message}. Busca de nuevo"
+            analyze()
         }
-        reloadTrash()
-        analyze()
     }
 
-    fun restoreFromTrash() = trashAction("Se restauraron") { storage.trash.restore(it) }
-
-    fun deleteFromTrash() = trashAction("Se borraron") { file ->
-        val bytes = file.length()
-        storage.trash.delete(file).also { if (it) freedFromTrash += bytes }
+    private fun forgetFiles(gone: Collection<Item>, toTrash: Long) {
+        analysis = analysis?.without(gone, storage.root.path, toTrash, storage.space())
     }
 
-    private var freedFromTrash = 0L
-
-    private fun trashAction(verb: String, action: (File) -> Boolean) = work {
+    /** Uno por uno: dos archivos que vuelven al mismo lugar no deben pisarse. */
+    fun restoreFromTrash() = work("Restaurando") {
         val chosen = trash.selected
-        val done = withContext(Dispatchers.IO) { chosen.count { action(File(it)) } }
-        record("Papelera", freedFromTrash)
-        freedFromTrash = 0
+        val onDone = counter("Restaurando", chosen.size)
+        val done = withContext(Dispatchers.IO) { chosen.count { path -> !stopping && storage.trash.restore(File(path)).also { onDone() } } }
         reloadTrash()
-        trash.message = "$verb $done de ${chosen.size} archivos"
+        trash.message = "Se restauraron $done de ${chosen.size} archivos"
         analyze()
+    }
+
+    fun deleteFromTrash() = work("Borrando") {
+        val chosen = trash.groups.orEmpty().flatMap { it.items }.filter { it.path in trash.selected }
+        val done = chosen.whichWork(counter("Borrando", chosen.size)) { storage.trash.delete(File(it.path)) }
+        val freed = done.sumOf { it.size }
+        trash.remove(done.map { it.path }.toSet())
+        analysis = analysis?.let { it.copy(space = storage.space(), trash = (it.trash - freed).coerceAtLeast(0)) }
+        record("Papelera", freed)
+        trash.message = "Se borraron ${done.size} de ${chosen.size} archivos"
     }
 
     fun originalPath(item: Item) = storage.trash.originalPath(File(item.path))
 
     // Duplicados
 
-    fun findDuplicates() = work {
+    fun findDuplicates() = work("Buscando duplicados") {
         duplicatesMessage = null
         selectedCopies = emptySet()
-        duplicates = withContext(Dispatchers.IO) { storage.duplicates() }
+        duplicates = withContext(Dispatchers.IO) { storage.duplicates(::searching) }
     }
 
     /** No permite marcar la última copia de un grupo. */
@@ -507,13 +710,19 @@ class MainViewModel(private val app: Application) : AndroidViewModel(app) {
         else duplicates.orEmpty().flatMap { group -> group.files.drop(1).map { it.path } }.toSet()
     }
 
-    fun deleteCopies(permanent: Boolean) = work {
+    fun deleteCopies(permanent: Boolean) = work("Preparando el borrado") {
         val groups = duplicates.orEmpty()
         val batch = System.currentTimeMillis()
-        val result = withContext(Dispatchers.IO) {
-            if (permanent) deleteCopies(groups, selectedCopies)
-            else deleteCopies(groups, selectedCopies) { storage.trash.move(it, batch) }
+        val chosen = groups.filter { group -> group.files.any { it.path in selectedCopies } }
+        // Cada grupo va entero en un hilo: así siempre se comprueba que quede una copia.
+        val results = chosen.parallel(counter("Borrando copias", chosen.size)) { group ->
+            if (stopping) DeleteResult(emptySet(), 0, 0)
+            else if (permanent) deleteCopies(listOf(group), selectedCopies)
+            else deleteCopies(listOf(group), selectedCopies) { storage.trash.move(it, batch) }
         }
+        val result = DeleteResult(results.flatMap { it.deleted }.toSet(), results.sumOf { it.freed }, results.sumOf { it.skipped })
+        val gone = groups.flatMap { group -> group.files.map { Item(it.path, group.size, it.modified) } }.filter { it.path in result.deleted }
+        forgetFiles(gone, if (permanent) 0 else result.freed)
         if (permanent) record("Duplicados", result.freed)
         duplicates = groups
             .map { group -> group.copy(files = group.files.filter { it.path !in result.deleted }) }
@@ -522,8 +731,6 @@ class MainViewModel(private val app: Application) : AndroidViewModel(app) {
         duplicatesMessage = "${result.deleted.size} copias, ${format(result.freed)}, " +
             (if (permanent) "borradas" else "en la papelera") +
             if (result.skipped > 0) ". ${result.skipped} no se tocaron porque algo cambió: busca de nuevo" else ""
-        reloadTrash()
-        analyze()
     }
 
     // Aplicaciones
@@ -534,10 +741,16 @@ class MainViewModel(private val app: Application) : AndroidViewModel(app) {
             uninstallQueue = chosen
             return
         }
-        work {
+        work("Desinstalando") {
+            val onDone = counter("Desinstalando", chosen.size)
             val error = try {
                 val user = Process.myUid() / 100_000
-                Shell.use(app) { shell -> chosen.forEach { shell.uninstall(it, user) } }
+                Shell.use(app) { shell -> 
+                    chosen.forEach {
+                        if (!stopping) shell.uninstall(it, user)
+                        onDone()
+                    }
+                }
                 ""
             } catch (e: Exception) {
                 ". Se interrumpió: ${e.message}"

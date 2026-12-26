@@ -5,15 +5,12 @@ import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
-import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyListScope
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.FilterChip
-import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.ui.Modifier
@@ -32,14 +29,7 @@ fun LazyListScope.photoScreen(model: MainViewModel) {
     item {
         Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
             Text("Compara tus fotos dentro del celular; no se envía nada a internet.")
-            val progress = model.photoProgress
-            if (progress != null) {
-                Text("${(progress * 100).toInt()} %", style = MaterialTheme.typography.titleLarge)
-                LinearProgressIndicator(progress = { progress }, modifier = Modifier.fillMaxWidth().height(8.dp))
-                Text("Puede tardar unos minutos si tienes muchas fotos.")
-            } else {
-                ScanButton(model, first = groups == null, model::scanPhotos)
-            }
+            ScanButton(model, first = groups == null, model::scanPhotos)
         }
     }
     if (groups == null) return

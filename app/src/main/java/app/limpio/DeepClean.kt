@@ -47,7 +47,7 @@ fun leftoverFolders(parent: File, installed: Set<String>): List<File> =
 fun isLeftoverPath(path: String) =
     Regex("/storage/emulated/\\d+/Android/(data|obb)/[A-Za-z0-9_]+(\\.[A-Za-z0-9_-]+)+").matches(path)
 
-fun findJunk(root: File, installed: Set<String>, now: Long): Map<Junk, List<Item>> {
+fun findJunk(root: File, installed: Set<String>, now: Long, onFile: () -> Unit = {}): Map<Junk, List<Item>> {
     val found = Junk.entries.associateWith { mutableListOf<Item>() }
     found.getValue(Junk.RESTOS) += leftoverFolders(File(root, "Android/media"), installed).map { it.toItem() }
 
@@ -57,6 +57,7 @@ fun findJunk(root: File, installed: Set<String>, now: Long): Map<Junk, List<Item
         val emptyFolders = mutableListOf<File>()
         var hasContent = false
         for (child in children) {
+            onFile()
             val extension = child.extension.lowercase()
             when {
                 !child.isDirectory -> {
@@ -117,7 +118,7 @@ data class FileFilter(val days: Int = 0, val minBytes: Long = 0, val sent: Boole
             (sent == null || sent == ("/Sent/" in item.path))
 }
 
-fun findWhatsApp(root: File): List<ItemGroup> =
+fun findWhatsApp(root: File, onFile: () -> Unit = {}): List<ItemGroup> =
     listOf(
         "Android/media/com.whatsapp/WhatsApp/Media" to "WhatsApp",
         "Android/media/com.whatsapp.w4b/WhatsApp Business/Media" to "WhatsApp Business",
@@ -125,7 +126,7 @@ fun findWhatsApp(root: File): List<ItemGroup> =
     ).flatMap { (path, app) ->
         File(root, path).listFiles().orEmpty().filter { it.isDirectory && !it.name.startsWith(".") }.map { folder ->
             val name = folder.name.removePrefix("WhatsApp Business ").removePrefix("WhatsApp ")
-            val items = folder.walkTopDown()
+            val items = folder.walkTopDown().onEach { onFile() }
                 .filter { it.isFile && !it.name.startsWith(".") }
                 .map { it.toItem() }.sortedByDescending { it.size }.toList()
             val (title, safety, note) = WHATSAPP_FOLDERS[name]

@@ -112,7 +112,7 @@ private val loading = Dispatchers.IO.limitedParallelism(4)
 
 /** [fallback] se ve si no hay imagen: archivo sin vista previa, dañado o app recién desinstalada. */
 @Composable
-private fun Picture(name: String, modifier: Modifier, shape: Shape, fallback: @Composable () -> Unit, load: () -> Bitmap) {
+private fun Picture(name: String, modifier: Modifier, shape: Shape, fallback: @Composable () -> Unit, scale: ContentScale = ContentScale.Crop, load: () -> Bitmap) {
     // Con key, un hueco que pasa a otro archivo nunca conserva la imagen del anterior.
     key(name) {
         var bitmap by remember { mutableStateOf(pictures.get(name)) }
@@ -133,7 +133,7 @@ private fun Picture(name: String, modifier: Modifier, shape: Shape, fallback: @C
                 Image(
                     it.asImageBitmap(),
                     contentDescription = null,
-                    contentScale = ContentScale.Crop,
+                    contentScale = scale,
                     modifier = Modifier.matchParentSize(),
                 )
             }
@@ -191,12 +191,12 @@ private fun apkIcon(context: Context, path: String): Bitmap {
 
 /** Vista previa de fotos, videos, PDF, carátulas e instaladores. Para lo demás, un icono con el tipo de archivo. */
 @Composable
-fun FilePreview(path: String, modifier: Modifier = Modifier.size(56.dp), pixels: Int = 180) {
+fun FilePreview(path: String, modifier: Modifier = Modifier.size(56.dp), pixels: Int = 180, scale: ContentScale = ContentScale.Crop) {
     val context = LocalContext.current
     val shape = RoundedCornerShape(12.dp)
     val colors = MaterialTheme.colorScheme
     Box(modifier.background(colors.surfaceVariant, shape), contentAlignment = Alignment.Center) {
-        Picture("$pixels:$path", Modifier.matchParentSize(), shape, { FileIcon(path) }) { thumbnail(context, path, pixels) }
+        Picture("$pixels:$path", Modifier.matchParentSize(), shape, { FileIcon(path) }, scale) { thumbnail(context, path, pixels) }
         if (Kind.of(path) == Kind.VIDEOS) {
             Icon(
                 painterResource(R.drawable.ic_play),

@@ -17,9 +17,24 @@ class Trash(private val root: File) {
 
     fun move(file: File, batch: Long): Boolean {
         val target = File(folder, "$batch/${file.relativeTo(root).path}")
+        if (target.exists()) return false
+        // Crear la carpeta solo cuando falta ahorra la mitad de las operaciones.
+        if (file.renameTo(target)) return true
         target.parentFile!!.mkdirs()
         File(folder, ".nomedia").createNewFile()
-        return !target.exists() && file.renameTo(target)
+        return file.renameTo(target)
+    }
+
+    /** Pone [new] en el lugar de [file], que pasa a la papelera. Si algo falla, todo queda como estaba. */
+    fun replace(file: File, new: File, batch: Long): Boolean {
+        val modified = file.lastModified()
+        if (!move(file, batch)) return false
+        if (new.renameTo(file)) {
+            file.setLastModified(modified)
+            return true
+        }
+        restore(File(folder, "$batch/${file.relativeTo(root).path}"))
+        return false
     }
 
     /** Si ya hay otro archivo en su lugar, lo restaura con otro nombre. */

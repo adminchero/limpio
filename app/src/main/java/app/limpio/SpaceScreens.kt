@@ -4,7 +4,6 @@ import android.Manifest
 import android.content.Intent
 import android.net.Uri
 import android.os.Build
-import android.os.SystemClock
 import android.os.storage.StorageManager
 import android.text.format.Formatter
 import androidx.activity.compose.rememberLauncherForActivityResult
@@ -27,17 +26,11 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Button
 import androidx.compose.material3.Icon
-import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.LaunchedEffect
-import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableLongStateOf
-import androidx.compose.runtime.remember
-import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -46,7 +39,6 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
-import kotlinx.coroutines.delay
 import rikka.shizuku.Shizuku
 import java.io.File
 import java.text.SimpleDateFormat
@@ -100,10 +92,7 @@ private fun slices(analysis: Analysis): List<Slice> {
 @Composable
 private fun SpaceSummary(model: MainViewModel) {
     val space = model.analysis?.space
-    if (space == null) {
-        if (model.scanning) Text("Midiendo tu celular…")
-        return
-    }
+    if (space == null) return
     val percent = space.free * 100 / space.total
     Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
         Headline("${size(space.free)} libres")
@@ -188,8 +177,7 @@ private fun CacheCard(model: MainViewModel) {
             onClick = model::cleanCache,
             enabled = model.shizuku == ShizukuState.LISTO && apps != null && !model.working,
             modifier = Modifier.fillMaxWidth(),
-        ) { Text(if (model.cleanProgress != null) "Borrando…" else "Borrar toda la caché") }
-        model.cleanProgress?.let { CleanProgressBar(it) }
+        ) { Text("Borrar toda la caché") }
         model.cacheMessage?.let { Text(it, style = MaterialTheme.typography.titleMedium) }
 
         ShizukuHelp(model.shizuku, "Para borrar la caché de todas las apps hace falta Shizuku, una app gratuita.")
@@ -215,25 +203,6 @@ private fun CacheCard(model: MainViewModel) {
                 Text("Borrar solo la caché externa, sin Shizuku")
             }
         }
-    }
-}
-
-@Composable
-private fun CleanProgressBar(progress: CleanProgress) {
-    var seconds by remember { mutableLongStateOf(0) }
-    LaunchedEffect(progress.startedAt) {
-        while (true) {
-            seconds = (SystemClock.elapsedRealtime() - progress.startedAt) / 1000
-            delay(500)
-        }
-    }
-    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-        Row {
-            Text("${(progress.fraction * 100).toInt()} %", Modifier.weight(1f), style = MaterialTheme.typography.titleLarge)
-            Text("$seconds s", style = MaterialTheme.typography.titleLarge)
-        }
-        LinearProgressIndicator(progress = { progress.fraction }, modifier = Modifier.fillMaxWidth().height(8.dp))
-        Text(progress.step.label)
     }
 }
 

@@ -19,7 +19,6 @@ import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.material3.Button
-import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -218,17 +217,11 @@ private fun InstallPermission() {
 /** Aparece en Inicio y en Actualizaciones cuando hay una versión nueva. */
 @Composable
 fun ReleaseCard(model: MainViewModel, release: Release) {
-    val progress = model.updateProgress
     Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
         SectionTitle("Versión ${release.version} disponible")
         Text(release.notes)
         if (!model.canInstall) InstallPermission()
-        else if (progress != null) {
-            Text(if (progress < 1f) "Descargando: ${(progress * 100).toInt()} %" else "Instalando… Limpio se cerrará al terminar.")
-            LinearProgressIndicator(progress = { progress }, modifier = Modifier.fillMaxWidth())
-        } else {
-            Button(onClick = model::installUpdate, enabled = !model.working) { Text("Actualizar") }
-        }
+        else Button(onClick = model::installUpdate, enabled = !model.working) { Text("Actualizar") }
         (Updates.failure ?: model.updateError)?.let { Text(it) }
     }
 }

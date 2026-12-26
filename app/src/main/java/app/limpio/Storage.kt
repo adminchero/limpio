@@ -9,10 +9,6 @@ import android.content.pm.PackageManager
 import android.os.Environment
 import android.os.Process
 import android.os.storage.StorageManager
-import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.async
-import kotlinx.coroutines.awaitAll
-import kotlinx.coroutines.coroutineScope
 import java.io.File
 import java.io.IOException
 import java.nio.file.FileVisitResult
@@ -68,7 +64,7 @@ data class Space(val total: Long, val free: Long)
  * por tipo de archivo. Android/media (WhatsApp) sí entra en la lista de archivos grandes.
  * La papelera se mide aparte.
  */
-fun scanFiles(root: File, maxBiggest: Int = 30): FileScan {
+fun scanFiles(root: File, maxBiggest: Int = 30, onFile: () -> Unit = {}): FileScan {
     val androidDir = File(root, "Android").toPath()
     val blocked = setOf(androidDir.resolve("data"), androidDir.resolve("obb"), File(root, TRASH_FOLDER).toPath())
     val byKind = mutableMapOf<Kind, Long>()
@@ -79,6 +75,7 @@ fun scanFiles(root: File, maxBiggest: Int = 30): FileScan {
             if (dir in blocked) FileVisitResult.SKIP_SUBTREE else FileVisitResult.CONTINUE
 
         override fun visitFile(file: Path, attrs: BasicFileAttributes): FileVisitResult {
+            onFile()
             val size = attrs.size()
             if (!file.startsWith(androidDir)) {
                 byKind.merge(Kind.of(file.fileName.toString()), size, Long::plus)
@@ -96,8 +93,9 @@ fun scanFiles(root: File, maxBiggest: Int = 30): FileScan {
 }
 
 class Storage(private val context: Context) {
-    private val root = Environment.getExternalStorageDirectory()
+    val root = Environment.getExternalStorageDirectory()
     val trash = Trash(root)
+    private val counts = context.getSharedPreferences("conteos", Context.MODE_PRIVATE)
     private val stats = context.getSystemService(StorageStatsManager::class.java)
 
     fun hasUsageAccess(): Boolean =
@@ -147,11 +145,30 @@ class Storage(private val context: Context) {
         }.sortedByDescending { it.total }
     }
 
-    fun files() = scanFiles(root)
+    /**
+     * Al recorrer carpetas no se sabe cuántos archivos hay, así que el avance se calcula con los de la vez anterior.
+     * [onProgress] recibe null si aún no hay con qué comparar. [similar]: otro recorrido de tamaño parecido.
+     */
+    private fun <T> counting(name: String, similar: String, onProgress: (Float?) -> Unit, scan: (() -> Unit) -> T): T {
+        val expected = counts.getInt(name, counts.getInt(similar, 0))
+        var found = 0
+        val result = scan {
+            if (++found % 50 == 0) onProgress(if (expected == 0) null else (found.toFloat() / expected).coerceAtMost(0.99f))
+        }
+        counts.edit().putInt(name, found).apply()
+        return result
+    }
 
-    fun duplicates() = findDuplicates(root)
+    fun files(onProgress: (Float?) -> Unit) =
+        counting("todo", "todo", onProgress) { tick -> scanFiles(root, onFile = tick) }
 
-    fun bigFiles() = groupByType(findBigFiles(root))
+    fun duplicates(onProgress: (Float?) -> Unit) =
+        counting("duplicados", "todo", { onProgress(it?.times(0.3f)) }) { tick ->
+            findDuplicates(root, tick) { onProgress(0.3f + 0.7f * it) }
+        }
+
+    fun bigFiles(onProgress: (Float?) -> Unit) =
+        groupByType(counting("grandes", "todo", onProgress) { tick -> findBigFiles(root, tick) })
 
     /** Lo que la app guarda en Android/media, que se puede leer sin Shizuku. */
     fun mediaFiles(pkg: String) = listAppFiles(File(root, "Android/media/$pkg"))
@@ -159,26 +176,32 @@ class Storage(private val context: Context) {
     fun privateFiles(shell: IShellService, pkg: String) = decodeAppFiles(shell.appFiles(root.path, pkg))
 
     /** Lee las fotos de cuatro en cuatro. [onProgress] recibe el avance de 0 a 1. */
-    suspend fun photos(onProgress: (Float) -> Unit): List<Photo> = coroutineScope {
-        val items = listPhotos(root)
-        val next = AtomicInteger()
-        (1..4).map {
-            async(Dispatchers.Default) {
-                val read = mutableListOf<Photo>()
-                while (true) {
-                    val index = next.getAndIncrement()
-                    if (index >= items.size) break
-                    readPhoto(items[index])?.let { read += it }
-                    if (index % 20 == 0) onProgress(index.toFloat() / items.size)
-                }
-                read
-            }
-        }.awaitAll().flatten()
+    suspend fun photos(onProgress: (Float?) -> Unit): List<Photo> {
+        val items = counting("fotos", "todo", { onProgress(it?.times(0.1f)) }) { tick -> listPhotos(root, onFile = tick) }
+        val done = AtomicInteger()
+        return items.parallel({ onProgress(0.1f + 0.85f * done.incrementAndGet() / items.size) }) { readPhoto(it) }.filterNotNull()
     }
 
-    fun whatsApp() = findWhatsApp(root)
+    fun photosAndVideos(onProgress: (Float?) -> Unit) =
+        counting("deslizar", "todo", onProgress) { tick -> listPhotos(root, setOf(Kind.FOTOS, Kind.VIDEOS), tick) }
 
-    fun junk(): Map<Junk, List<Item>> = findJunk(root, knownPackages(), System.currentTimeMillis())
+    /** Fotos y, aparte, los videos que grabaron con más calidad de la necesaria, con el tamaño al que bajarían. */
+    fun compressible(skip: Set<String>, onProgress: (Float?) -> Unit): Pair<List<Item>, Map<Item, Long>> {
+        val (videos, photos) = counting("comprimir", "todo", { onProgress(it?.times(0.7f)) }) { tick -> findCompressible(root, tick) }
+            .filter { it.mark() !in skip }
+            .partition { Kind.of(it.path) == Kind.VIDEOS }
+        val estimates = videos.mapIndexedNotNull { index, item ->
+            onProgress(0.7f + 0.3f * index / videos.size)
+            videoInfo(File(item.path))?.takeIf { worthReplacing(item.size, it.estimated) }?.let { item to it.estimated }
+        }.toMap()
+        return photos to estimates
+    }
+
+    fun whatsApp(onProgress: (Float?) -> Unit) =
+        counting("whatsapp", "whatsapp", onProgress) { tick -> findWhatsApp(root, tick) }
+
+    fun junk(onProgress: (Float?) -> Unit): Map<Junk, List<Item>> =
+        counting("profunda", "todo", onProgress) { tick -> findJunk(root, knownPackages(), System.currentTimeMillis(), tick) }
 
     fun privateLeftovers(shell: IShellService): List<Item> =
         shell.leftovers(root.path, knownPackages().toList()).lines().filter { '\t' in it }.map {

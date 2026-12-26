@@ -13,8 +13,8 @@ android {
         applicationId = "app.limpio"
         minSdk = 30
         targetSdk = 36
-        versionCode = 11
-        versionName = "5.3"
+        versionCode = 12
+        versionName = "5.4"
     }
     buildTypes {
         release { signingConfig = signingConfigs.getByName("debug") }
@@ -35,5 +35,6 @@ dependencies {
     implementation("androidx.activity:activity-compose:1.11.0")
     implementation("dev.rikka.shizuku:api:13.1.5")
     implementation("dev.rikka.shizuku:provider:13.1.5")
+    implementation("androidx.media3:media3-transformer:1.11.2")
     testImplementation("junit:junit:4.13.2")
 }

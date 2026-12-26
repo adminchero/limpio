@@ -14,36 +14,47 @@ data class DuplicateGroup(val size: Long, val files: List<Copy>) {
 data class DeleteResult(val deleted: Set<String>, val freed: Long, val skipped: Int)
 
 private const val HEAD = 64 * 1024
+private const val HEAD_SHARE = 0.2f // Parte del avance que corresponde a leer los inicios.
 
 /**
  * Solo mira fotos, videos, audio y documentos fuera de carpetas ocultas: borrar otros
  * archivos repetidos (bases de datos, configuración) puede romper apps.
+ * [onFile] se llama por cada archivo encontrado y [onProgress] recibe después el avance de la comparación.
  */
-fun findDuplicates(root: File): List<DuplicateGroup> {
+fun findDuplicates(root: File, onFile: () -> Unit = {}, onProgress: (Float) -> Unit = {}): List<DuplicateGroup> {
     val blocked = setOf(File(root, "Android/data"), File(root, "Android/obb"))
-    return root.walkTopDown()
+    val candidates = root.walkTopDown()
         .onEnter { it == root || (!it.name.startsWith(".") && it !in blocked) }
+        .onEach { onFile() }
         .filter { it.isFile && !it.name.startsWith(".") && Kind.of(it.name) != Kind.OTROS && it.length() > 0 }
         .groupBy { it.length() }
         .filterValues { it.size > 1 }
-        .flatMap { (size, sameSize) ->
-            // El inicio descarta casi todo sin tener que leer los archivos completos.
-            sameSize.groupByHash(HEAD.toLong())
-                .flatMap { if (size <= HEAD) listOf(it) else it.groupByHash(Long.MAX_VALUE) }
-                .map { same ->
-                    val copies = same.map { Copy(it.path, it.lastModified()) }
-                    DuplicateGroup(size, copies.sortedWith(compareBy({ it.modified }, { it.path })))
-                }
-        }
-        .sortedByDescending { it.wasted }
+
+    // El inicio descarta casi todo sin tener que leer los archivos completos.
+    val headBytes = candidates.entries.sumOf { (size, files) -> minOf(size, HEAD.toLong()) * files.size }
+    var read = 0L
+    val sameHead = candidates.flatMap { (size, files) ->
+        files.groupByHash(HEAD.toLong()) { read += it; onProgress(HEAD_SHARE * read / headBytes) }.map { size to it }
+    }
+    val (small, large) = sameHead.partition { (size, _) -> size <= HEAD }
+    val largeBytes = large.sumOf { (size, files) -> size * files.size }
+    read = 0
+    val same = large.flatMap { (size, files) ->
+        files.groupByHash(Long.MAX_VALUE) { read += it; onProgress(HEAD_SHARE + (1 - HEAD_SHARE) * read / largeBytes) }
+            .map { size to it }
+    }
+    return (small + same).map { (size, files) ->
+        val copies = files.map { Copy(it.path, it.lastModified()) }
+        DuplicateGroup(size, copies.sortedWith(compareBy({ it.modified }, { it.path })))
+    }.sortedByDescending { it.wasted }
 }
 
-private fun List<File>.groupByHash(limit: Long): List<List<File>> =
-    mapNotNull { file -> hash(file, limit)?.let { it to file } }
+private fun List<File>.groupByHash(limit: Long, onRead: (Int) -> Unit): List<List<File>> =
+    mapNotNull { file -> hash(file, limit, onRead)?.let { it to file } }
         .groupBy({ it.first }, { it.second })
         .values.filter { it.size > 1 }
 
-private fun hash(file: File, limit: Long): String? = try {
+private fun hash(file: File, limit: Long, onRead: (Int) -> Unit): String? = try {
     val digest = MessageDigest.getInstance("SHA-256")
     file.inputStream().use { input ->
         val buffer = ByteArray(HEAD)
@@ -53,6 +64,7 @@ private fun hash(file: File, limit: Long): String? = try {
             if (read < 0) break
             digest.update(buffer, 0, read)
             left -= read
+            onRead(read)
         }
     }
     digest.digest().joinToString("") { "%02x".format(it) }

@@ -120,6 +120,25 @@ enum class Screen(
         Safety.REVISA, "van a la papelera $TRASH_DAYS días. Limpio compara imágenes, pero no sabe cuáles te importan.",
         "Es opcional. Empieza por las capturas antiguas, que casi nunca se vuelven a usar.",
     ),
+    DESLIZAR(
+        "Revisar deslizando", "Limpiar", R.drawable.ic_swipe,
+        listOf(
+            "¿Cuándo se borran?" to "Cuando tocas Borrar abajo y lo confirmas. Antes puedes deshacer, o mantener presionada una marcada para conservarla.",
+            "¿Vuelven a salir las que conservo?" to "No, así puedes seguir otro día donde te quedaste. Para verlas otra vez, toca \"Mostrar también las conservadas\".",
+            "¿Puedo verla en grande?" to "Sí, tócala para abrirla.",
+        ),
+        Safety.REVISA, "van a la papelera $TRASH_DAYS días.",
+        "Sirve para ordenar de a poco: unas cuantas fotos cada vez.",
+    ),
+    COMPRIMIR(
+        "Comprimir", "Ahorrar sin borrar", R.drawable.ic_compress,
+        listOf(
+            "¿Se nota la diferencia?" to "En la pantalla, casi nada. Puede notarse al ampliar mucho, imprimir o editar. Prueba primero con un par.",
+            "¿Qué se conserva?" to "La resolución, el nombre, la fecha y la carpeta. Las fotos conservan también su ubicación; en los videos podría perderse.",
+            "¿Por qué no aumenta mi espacio libre?" to "Los originales esperan $TRASH_DAYS días en la papelera. Mira el resultado y, si te gusta, vacíala.",
+            "¿Por qué no salen todos mis archivos?" to "Solo salen fotos JPG de más de 1 MB y videos MP4 de más de 10 MB que puedan bajar bastante. Los de WhatsApp ya vienen comprimidos.",
+        ),
+    ),
     WHATSAPP(
         "WhatsApp", "Limpiar", R.drawable.ic_chat,
         listOf(

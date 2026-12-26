@@ -20,11 +20,12 @@ class Gray(val width: Int, val height: Int, val pixels: IntArray)
 fun isScreenshot(path: String) =
     path.contains("screenshot", ignoreCase = true) || path.contains("captura", ignoreCase = true)
 
-fun listPhotos(root: File): List<Item> {
+fun listPhotos(root: File, kinds: Set<Kind> = setOf(Kind.FOTOS), onFile: () -> Unit = {}): List<Item> {
     val skipped = setOf(File(root, "Android/data"), File(root, "Android/obb"))
     return root.walkTopDown()
         .onEnter { it !in skipped && (it == root || !it.name.startsWith(".")) && !it.name.endsWith("Stickers") }
-        .filter { it.isFile && Kind.of(it.name) == Kind.FOTOS && it.extension.lowercase() != "gif" && it.length() > 20_000 }
+        .onEach { onFile() }
+        .filter { it.isFile && Kind.of(it.name) in kinds && it.extension.lowercase() != "gif" && it.length() > 20_000 }
         .map { Item(it.path, it.length(), it.lastModified()) }
         .toList()
 }

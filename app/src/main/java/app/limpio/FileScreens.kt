@@ -98,7 +98,7 @@ private fun WhatsAppFilters(picker: Picker) {
 }
 
 @Composable
-private fun <T> Chips(options: List<Pair<T, String>>, selected: T, onSelect: (T) -> Unit) {
+fun <T> Chips(options: List<Pair<T, String>>, selected: T, onSelect: (T) -> Unit) {
     FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
         options.forEach { (value, label) ->
             FilterChip(selected = value == selected, onClick = { onSelect(value) }, label = { Text(label) })
@@ -233,10 +233,10 @@ fun markAll(model: MainViewModel, picker: Picker) {
     picker.set(picker.visible.flatMap { group -> group.items.drop(kept).map { it.path } }, true)
 }
 
-private fun Picker.onAll(model: MainViewModel): (() -> Unit)? =
+fun Picker.onAll(model: MainViewModel): (() -> Unit)? =
     if (selected.size < visible.sumOf { it.items.size }) ({ markAll(model, this) }) else null
 
-private fun Picker.selectedBytes() =
+fun Picker.selectedBytes() =
     groups.orEmpty().sumOf { group -> group.items.sumOf { if (it.path in selected) it.size else 0L } }
 
 @Composable

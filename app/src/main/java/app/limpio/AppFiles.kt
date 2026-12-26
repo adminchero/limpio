@@ -40,9 +40,10 @@ fun decodeAppFiles(text: String): AppFiles {
 }
 
 /** Archivos de más de 20 MB que Limpio puede ver sin Shizuku. */
-fun findBigFiles(root: File): List<Item> {
+fun findBigFiles(root: File, onFile: () -> Unit = {}): List<Item> {
     val skipped = setOf(File(root, "Android/data"), File(root, "Android/obb"), File(root, TRASH_FOLDER))
     return root.walkTopDown().onEnter { it !in skipped }
+        .onEach { onFile() }
         .filter { it.isFile && it.length() >= BIG_FILE }
         .map { Item(it.path, it.length(), it.lastModified()) }
         .toList()
