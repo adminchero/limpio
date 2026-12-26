@@ -33,14 +33,11 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.dp
 
 fun LazyListScope.appsScreen(model: MainViewModel, days: Int, onDays: (Int) -> Unit) {
-    val all = model.analysis?.apps
-    if (all == null) {
+    if (model.analysis?.apps == null) {
         if (model.usageAccess) item { Text("Midiendo tus apps…") }
         return
     }
-    val apps = unusedApps(all, System.currentTimeMillis(), days)
-        .filter { it.label.contains(model.appQuery.trim(), ignoreCase = true) }
-    val visible = apps.map { it.pkg }.toSet()
+    val apps = visibleApps(model, days)
     item {
         Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
             Headline("${count(apps.size, "app", "apps")}, ${size(apps.sumOf { it.total })}")
@@ -62,23 +59,26 @@ fun LazyListScope.appsScreen(model: MainViewModel, days: Int, onDays: (Int) -> U
     }
     item { ShizukuHelp(model.shizuku, "Con Shizuku se desinstalan todas de una vez. Sin él, Android pregunta una por una.") }
     if (apps.isEmpty()) return
-    item {
-        SelectAllRow("Seleccionar todas", toggleState(model.selectedApps.count { it in visible }, apps.size), !model.working) { checked ->
-            model.selectedApps = if (checked) model.selectedApps + visible else model.selectedApps - visible
-        }
-    }
+    val selecting = model.selectedApps.isNotEmpty()
+    if (!selecting) item { Hint("Mantén presionada una app para marcarla. Tócala para ver qué guarda.") }
     items(apps, key = { it.pkg }) { app ->
         val checked = app.pkg in model.selectedApps
-        CheckRow(
+        SelectRow(
             title = app.label,
             detail = "${size(app.total)} · último uso ${date(app.lastUsed)}",
             checked = checked,
+            selecting = selecting,
             enabled = !model.working,
             picture = { AppIcon(app.pkg) },
-            trailing = { TextButton(onClick = { model.openApp(app.pkg) }) { Text("Ver") } },
+            onOpen = { model.openApp(app.pkg) },
         ) { model.selectedApps = if (checked) model.selectedApps - app.pkg else model.selectedApps + app.pkg }
     }
 }
+
+/** Lo que deja ver la búsqueda y el filtro de días. */
+private fun visibleApps(model: MainViewModel, days: Int) =
+    unusedApps(model.analysis?.apps.orEmpty(), System.currentTimeMillis(), days)
+        .filter { it.label.contains(model.appQuery.trim(), ignoreCase = true) }
 
 fun LazyListScope.appDetailScreen(model: MainViewModel, pkg: String) {
     val app = model.analysis?.apps?.find { it.pkg == pkg }
@@ -140,7 +140,7 @@ private fun AppSummary(model: MainViewModel, app: AppUsage) {
 }
 
 @Composable
-fun AppsBar(model: MainViewModel) {
+fun AppsBar(model: MainViewModel, days: Int) {
     val next = model.uninstallQueue.firstOrNull()
     val dialog = rememberLauncherForActivityResult(ActivityResultContracts.StartActivityForResult()) {
         model.uninstallQueue.firstOrNull()?.let(model::onUninstallClosed)
@@ -158,8 +158,12 @@ fun AppsBar(model: MainViewModel) {
     if (chosen.isEmpty()) return
     var asking by remember { mutableStateOf(false) }
     val bytes = size(chosen.sumOf { it.total })
-    SelectionBar("${count(chosen.size, "app", "apps")}, $bytes", !model.working, { model.selectedApps = emptySet() }) {
-        Button(onClick = { asking = true }, enabled = !model.working) { Text("Desinstalar") }
+    val visible = visibleApps(model, days).map { it.pkg }
+    SelectionBar(
+        "${count(chosen.size, "app", "apps")}, $bytes", !model.working, { model.selectedApps = emptySet() },
+        onAll = if (model.selectedApps.containsAll(visible)) null else ({ model.selectedApps += visible }),
+    ) {
+        Button(onClick = { asking = true }, enabled = !model.working, modifier = Modifier.fillMaxWidth()) { Text("Desinstalar") }
     }
     if (asking) {
         AlertDialog(

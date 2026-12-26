@@ -1,24 +1,26 @@
 package app.limpio
 
-import androidx.compose.foundation.clickable
+import android.widget.Toast
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.lazy.LazyListScope
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
+import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.FilterChip
-import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
-import androidx.compose.material3.TriStateCheckbox
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -27,8 +29,8 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.rotate
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.painterResource
-import androidx.compose.ui.state.ToggleableState
 import androidx.compose.ui.unit.dp
 import java.io.File
 
@@ -40,7 +42,7 @@ fun LazyListScope.deepScreen(model: MainViewModel) {
         )
     }
     item { ShizukuHelp(model.shizuku, "Con Shizuku también se revisan los restos en Android/data y obb.") }
-    groups(model, model.deep, canOpen = false) { shortPath(File(it.path).parent.orEmpty()) }
+    groups(model, model.deep) { shortPath(File(it.path).parent.orEmpty()) }
 }
 
 fun LazyListScope.whatsAppScreen(model: MainViewModel) {
@@ -50,8 +52,29 @@ fun LazyListScope.whatsAppScreen(model: MainViewModel) {
             "Fotos, videos, audios y documentos de tus chats.",
         )
     }
-    if (!model.whatsApp.groups.isNullOrEmpty()) item { WhatsAppFilters(model.whatsApp) }
-    groups(model, model.whatsApp) { date(it.modified) }
+    if (!model.whatsApp.groups.isNullOrEmpty()) {
+        item { WhatsAppTip(model.whatsApp) }
+        item { WhatsAppFilters(model.whatsApp) }
+    }
+    groups(model, model.whatsApp, grid = true) { date(it.modified) }
+}
+
+private val OLD_RECEIVED = FileFilter(days = 365, minBytes = 1_000_000, sent = false)
+
+/** Lo que menos se extraña: pesado, recibido y de hace más de un año. */
+@Composable
+private fun WhatsAppTip(picker: Picker) {
+    if (picker.filter == OLD_RECEIVED) return
+    val old = remember(picker.groups) {
+        val now = System.currentTimeMillis()
+        picker.groups.orEmpty().filter { it.safety != Safety.CUIDADO }.flatMap { it.items }.filter { OLD_RECEIVED.matches(it, now) }
+    }
+    if (old.isEmpty()) return
+    ActionCard(
+        "Empieza por aquí: ${count(old.size, "archivo recibido", "archivos recibidos")} hace más de un año, " +
+            "${size(old.sumOf { it.size })} sin contar documentos. Es lo que menos se extraña.",
+        "Ver solo esos",
+    ) { picker.filterBy(OLD_RECEIVED) }
 }
 
 @Composable
@@ -129,56 +152,71 @@ fun ScanHeader(model: MainViewModel, picker: Picker, onScan: () -> Unit, descrip
     }
 }
 
-/** Grupos plegables: se puede marcar todo, un grupo entero o archivos sueltos. */
-fun LazyListScope.groups(
-    model: MainViewModel,
-    picker: Picker,
-    canOpen: Boolean = true,
-    detail: (Item) -> String,
-) {
+/** Grupos plegables. En [grid], las fotos y videos salen en cuadrícula, porque su nombre no dice nada. */
+fun LazyListScope.groups(model: MainViewModel, picker: Picker, grid: Boolean = false, detail: (Item) -> String) {
     val groups = picker.visible
     if (groups.isEmpty()) return
-    val all = groups.flatMap { group -> group.items.map { it.path } }
-    item {
-        SelectAllRow("Seleccionar todo", toggleState(picker.selected.size, all.size), !model.working) {
-            picker.set(all, it)
-        }
-    }
+    val selecting = picker.selected.isNotEmpty()
+    val toggle = { item: Item -> picker.set(listOf(item.path), item.path !in picker.selected) }
+    if (!selecting) item { Hint("$PRESS_HINT También puedes marcar un grupo entero.") }
     groups.forEach { group ->
         val open = group.key in picker.expanded
         item(key = "group:" + group.key) { GroupHeader(model, picker, group, open) }
-        if (open) {
-            items(group.items, key = { group.key + ":" + it.path }) { item ->
-                CheckRow(
-                    title = File(item.path).name,
-                    detail = "${size(item.size)} · ${detail(item)}",
-                    checked = item.path in picker.selected,
-                    enabled = !model.working,
-                    picture = { FilePreview(item.path) },
-                    trailing = { if (canOpen) OpenButton(item.path) },
-                ) { picker.set(listOf(item.path), item.path !in picker.selected) }
+        if (!open) return@forEach
+        if (grid && Kind.of(group.items.first().path) in listOf(Kind.FOTOS, Kind.VIDEOS)) {
+            items(group.items.chunked(3), key = { group.key + ":" + it.first().path }) { row ->
+                TileRow(row) { item, modifier ->
+                    SelectTile(item, item.path in picker.selected, selecting, !model.working, modifier) { toggle(item) }
+                }
             }
+        } else items(group.items, key = { group.key + ":" + it.path }) { item ->
+            val context = LocalContext.current
+            SelectRow(
+                title = File(item.path).name,
+                detail = "${size(item.size)} · ${detail(item)}",
+                checked = item.path in picker.selected,
+                selecting = selecting,
+                enabled = !model.working,
+                picture = { FilePreview(item.path) },
+                onOpen = { openOrExplain(context, item.path) },
+            ) { toggle(item) }
         }
+    }
+}
+
+@Composable
+fun Hint(text: String) =
+    Text(text, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+
+@Composable
+fun TileRow(row: List<Item>, tile: @Composable (Item, Modifier) -> Unit) {
+    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+        row.forEach { tile(it, Modifier.weight(1f)) }
+        repeat(3 - row.size) { Spacer(Modifier.weight(1f)) }
     }
 }
 
 @Composable
 private fun GroupHeader(model: MainViewModel, picker: Picker, group: ItemGroup, open: Boolean) {
     val marked = group.items.count { it.path in picker.selected }
-    val state = toggleState(marked, group.items.size)
-    Column {
-        HorizontalDivider()
+    val all = marked == group.items.size
+    val toggleAll = { picker.set(group.items.map { it.path }, !all) }
+    Surface(color = MaterialTheme.colorScheme.surfaceContainer, shape = RoundedCornerShape(16.dp)) {
         Row(
-            Modifier.fillMaxWidth().clickable { picker.toggleExpanded(group.key) }.padding(vertical = 8.dp),
+            Modifier.fillMaxWidth()
+                .pressToSelect(all, selecting = false, !model.working, { picker.toggleExpanded(group.key) }, toggleAll)
+                .padding(16.dp),
             verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
         ) {
-            TriStateCheckbox(state, enabled = !model.working, onClick = {
-                picker.set(group.items.map { it.path }, state != ToggleableState.On)
-            })
-            Column(Modifier.weight(1f)) {
+            Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
                 Text(group.title, style = MaterialTheme.typography.titleMedium)
-                Text("${group.items.size} · ${size(group.size)}")
-                if (group.note.isNotEmpty()) Text(group.note, style = MaterialTheme.typography.bodySmall)
+                Text(if (marked > 0) "$marked de ${group.items.size} · ${size(group.size)}" else "${group.items.size} · ${size(group.size)}")
+                group.safety?.let { SafetyLabel(it) }
+                if (group.note.isNotEmpty()) Hint(group.note)
+            }
+            if (picker.selected.isNotEmpty()) {
+                TextButton(onClick = toggleAll, enabled = !model.working) { Text(if (all) "Quitar" else "Marcar") }
             }
             Icon(
                 painterResource(R.drawable.ic_expand),
@@ -188,6 +226,15 @@ private fun GroupHeader(model: MainViewModel, picker: Picker, group: ItemGroup, 
         }
     }
 }
+
+/** En Parecidas, la primera de cada grupo se queda. */
+fun markAll(model: MainViewModel, picker: Picker) {
+    val kept = if (picker === model.photos[PhotoKind.PARECIDAS]) 1 else 0
+    picker.set(picker.visible.flatMap { group -> group.items.drop(kept).map { it.path } }, true)
+}
+
+private fun Picker.onAll(model: MainViewModel): (() -> Unit)? =
+    if (selected.size < visible.sumOf { it.items.size }) ({ markAll(model, this) }) else null
 
 private fun Picker.selectedBytes() =
     groups.orEmpty().sumOf { group -> group.items.sumOf { if (it.path in selected) it.size else 0L } }
@@ -199,7 +246,7 @@ fun FilesBar(model: MainViewModel, picker: Picker, onDelete: (Boolean) -> Unit) 
     val direct = picker.groups.orEmpty().sumOf { group ->
         group.items.count { it.path in picker.selected && model.isDirect(picker, group, it) }
     }
-    SelectionBar("${count(picker.selected.size, "marcado", "marcados")}, ${size(bytes)}", !model.working, { picker.selected = emptySet() }) {
+    SelectionBar("${count(picker.selected.size, "marcado", "marcados")}, ${size(bytes)}", !model.working, { picker.selected = emptySet() }, picker.onAll(model)) {
         DeleteButton(
             picker.selected.size, bytes, !model.working,
             note = when {
@@ -224,9 +271,9 @@ fun TrashBar(model: MainViewModel) {
     if (picker.selected.isEmpty()) return
     var asking by remember { mutableStateOf(false) }
     val bytes = size(picker.selectedBytes())
-    SelectionBar("${count(picker.selected.size, "marcado", "marcados")}, $bytes", !model.working, { picker.selected = emptySet() }) {
-        Button(onClick = model::restoreFromTrash, enabled = !model.working) { Text("Restaurar") }
-        OutlinedButton(onClick = { asking = true }, enabled = !model.working) { Text("Borrar") }
+    SelectionBar("${count(picker.selected.size, "marcado", "marcados")}, $bytes", !model.working, { picker.selected = emptySet() }, picker.onAll(model)) {
+        Button(onClick = model::restoreFromTrash, enabled = !model.working, modifier = Modifier.weight(1f)) { Text("Restaurar") }
+        OutlinedButton(onClick = { asking = true }, enabled = !model.working, modifier = Modifier.weight(1f)) { Text("Borrar") }
     }
     if (asking) {
         AlertDialog(
@@ -257,29 +304,33 @@ fun LazyListScope.duplicatesScreen(model: MainViewModel) {
         }
     }
     if (groups.isNullOrEmpty()) return
-    item {
-        SelectAllRow(
-            "Marcar todas menos la más antigua",
-            toggleState(model.selectedCopies.size, groups.sumOf { it.files.size - 1 }),
-            !model.working, model::selectAllCopies,
-        )
+    val selecting = model.selectedCopies.isNotEmpty()
+    if (!selecting) item {
+        Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            FilledTonalButton(onClick = { model.selectAllCopies(true) }, enabled = !model.working) { Text("Marcar las copias que sobran") }
+            Hint("Deja sin marcar la más antigua de cada grupo. $PRESS_HINT")
+        }
     }
     groups.forEach { group ->
         item(key = "group:" + group.files.first().path) {
-            HorizontalDivider(Modifier.padding(bottom = 8.dp))
             Text("${group.files.size} copias de ${size(group.size)}", style = MaterialTheme.typography.titleMedium)
         }
         items(group.files, key = { "copy:" + it.path }) { copy ->
             val checked = copy.path in model.selectedCopies
             val file = File(copy.path)
-            CheckRow(
+            val context = LocalContext.current
+            SelectRow(
                 title = file.name,
                 detail = "${date(copy.modified)} · ${shortPath(file.parent.orEmpty())}",
                 checked = checked,
-                enabled = !model.working && (checked || group.files.count { it.path !in model.selectedCopies } > 1),
+                selecting = selecting,
+                enabled = !model.working,
                 picture = { FilePreview(copy.path) },
-                trailing = { OpenButton(copy.path) },
-            ) { model.toggleCopy(group, copy.path) }
+                onOpen = { openOrExplain(context, copy.path) },
+            ) {
+                if (checked || group.files.count { it.path !in model.selectedCopies } > 1) model.toggleCopy(group, copy.path)
+                else Toast.makeText(context, "Tiene que quedar una copia", Toast.LENGTH_SHORT).show()
+            }
         }
     }
 }
@@ -289,7 +340,10 @@ fun DuplicatesBar(model: MainViewModel) {
     val selected = model.selectedCopies
     if (selected.isEmpty()) return
     val bytes = model.duplicates.orEmpty().sumOf { g -> g.size * g.files.count { it.path in selected } }
-    SelectionBar("${selected.size} copias, ${size(bytes)}", !model.working, { model.selectAllCopies(false) }) {
+    SelectionBar(
+        "${count(selected.size, "copia", "copias")}, ${size(bytes)}", !model.working, { model.selectAllCopies(false) },
+        onAll = if (selected.size < model.duplicates.orEmpty().sumOf { it.files.size - 1 }) ({ model.selectAllCopies(true) }) else null,
+    ) {
         DeleteButton(
             selected.size, bytes, !model.working,
             "Queda al menos una copia de cada archivo. Si borras la de WhatsApp o Telegram, dejará de verse en ese chat.",

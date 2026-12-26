@@ -308,7 +308,7 @@ class MainViewModel(private val app: Application) : AndroidViewModel(app) {
         }
         deep.load(Junk.entries.mapNotNull { junk ->
             found[junk]?.takeIf { it.isNotEmpty() }?.let { items ->
-                ItemGroup(junk.name, junk.title, junk.note, items.sortedByDescending { it.size })
+                ItemGroup(junk.name, junk.title, junk.note, items.sortedByDescending { it.size }, junk.safety)
             }
         })
     }

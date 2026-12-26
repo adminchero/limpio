@@ -2,10 +2,12 @@ package app.limpio
 
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
 import androidx.compose.material3.Card
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
@@ -87,7 +89,9 @@ fun TipList(tips: List<Tip>, onOpen: (Tip) -> Unit) {
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(16.dp),
                 ) {
-                    if (tip.pkg != null) AppIcon(tip.pkg) else IconBadge(tip.screen.icon, tip.screen.color)
+                    if (tip.pkg != null) AppIcon(tip.pkg) else Box(Modifier.size(48.dp), contentAlignment = Alignment.Center) {
+                        Icon(painterResource(tip.screen.icon), contentDescription = null, tint = MaterialTheme.colorScheme.primary)
+                    }
                     Column(Modifier.weight(1f)) {
                         Text(tip.title, style = MaterialTheme.typography.titleMedium)
                         Text(

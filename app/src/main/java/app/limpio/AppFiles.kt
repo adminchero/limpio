@@ -50,8 +50,13 @@ fun findBigFiles(root: File): List<Item> {
 
 fun groupByType(items: List<Item>): List<ItemGroup> =
     items.groupBy {
-        if (File(it.path).extension.lowercase() in APK_EXTENSIONS) "Instaladores APK" else Kind.of(it.path).label
+        if (File(it.path).extension.lowercase() in APK_EXTENSIONS) Junk.APK.title else Kind.of(it.path).label
     }.map { (type, files) ->
-        val note = if (type == Kind.OTROS.label) "Revisa bien: puede haber copias de seguridad o datos de apps" else ""
-        ItemGroup(type, type, note, files.sortedByDescending { it.size })
+        val (safety, note) = when (type) {
+            Junk.APK.title -> Junk.APK.safety to Junk.APK.note
+            Kind.DOCUMENTOS.label -> Safety.CUIDADO to "Pueden ser importantes. Ábrelos antes de borrar."
+            Kind.OTROS.label -> Safety.CUIDADO to "Puede haber copias de seguridad o datos de apps. Si no reconoces uno, déjalo."
+            else -> Safety.REVISA to "No afecta al celular, pero son tuyos: ábrelos si no recuerdas qué son."
+        }
+        ItemGroup(type, type, note, files.sortedByDescending { it.size }, safety)
     }.sortedByDescending { it.size }

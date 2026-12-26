@@ -126,7 +126,7 @@ private fun App(model: MainViewModel) {
                     title = {
                         val name = model.openApp?.let { pkg -> model.analysis?.apps?.find { it.pkg == pkg }?.label ?: pkg }
                         Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-                            if (name == null) IconBadge(screen.icon, screen.color, 32.dp)
+                            if (name == null) Icon(painterResource(screen.icon), contentDescription = null, tint = MaterialTheme.colorScheme.primary)
                             Text(name ?: screen.title, maxLines = 1, overflow = TextOverflow.Ellipsis)
                         }
                     },
@@ -158,7 +158,7 @@ private fun App(model: MainViewModel) {
                     Screen.FOTOS -> FilesBar(model, model.photos.getValue(model.photoKind), model::deletePhotos)
                     Screen.WHATSAPP -> FilesBar(model, model.whatsApp, model::deleteWhatsApp)
                     Screen.DUPLICADOS -> DuplicatesBar(model)
-                    Screen.APPS -> AppsBar(model)
+                    Screen.APPS -> AppsBar(model, days)
                     Screen.PAPELERA -> TrashBar(model)
                     else -> Unit
                 }
@@ -176,7 +176,7 @@ private fun App(model: MainViewModel) {
                         if (screen != Screen.CELULAR && !(model.usageAccess && model.fileAccess)) item { MissingPermissions(model) }
                         val safety = screen.safety
                         if (openApp == null && safety != null) item {
-                            SafetyNote(safety, screen.brief) { help = true }
+                            SafetyNote(safety, screen.brief, screen.worth) { help = true }
                         }
                         if (openApp != null) appDetailScreen(model, openApp)
                         else when (screen) {
@@ -234,7 +234,7 @@ private fun Menu(model: MainViewModel, current: Screen, onSelect: (Screen) -> Un
                         else -> null
                     }
                     NavigationDrawerItem(
-                        icon = { IconBadge(screen.icon, screen.color, 32.dp) },
+                        icon = { Icon(painterResource(screen.icon), contentDescription = null) },
                         label = { Text(screen.title) },
                         badge = { bytes?.let { Text(size(it)) } },
                         selected = screen == current,
