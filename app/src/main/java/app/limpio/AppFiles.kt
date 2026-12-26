@@ -1,0 +1,57 @@
+package app.limpio
+
+import java.io.File
+
+/** Archivos de una app: cuántos son, cuánto suman y solo los más grandes. */
+data class AppFiles(val count: Int, val bytes: Long, val biggest: List<Item>) {
+    operator fun plus(other: AppFiles) =
+        AppFiles(count + other.count, bytes + other.bytes, biggest + other.biggest)
+}
+
+private const val BIG_FILE = 20L * 1024 * 1024
+private val PACKAGE = Regex("[A-Za-z0-9_]+(\\.[A-Za-z0-9_]+)+")
+
+fun isPackageName(name: String) = PACKAGE.matches(name)
+
+/** Evita que el servicio con permisos de ADB borre algo que no sea un archivo dentro de Android/data de una app. */
+fun isAppDataFile(path: String): Boolean {
+    val parts = Regex("/storage/emulated/\\d+/Android/data/(.+)").matchEntire(path)?.groupValues?.get(1)?.split('/')
+    return parts != null && parts.size > 1 && isPackageName(parts[0]) && parts.none { it.isEmpty() || it == "." || it == ".." }
+}
+
+/** Se limita la lista porque Android no deja pasar respuestas grandes entre procesos. */
+fun listAppFiles(folder: File, limit: Int = 400): AppFiles {
+    val files = folder.walkTopDown().filter { it.isFile }.map { Item(it.path, it.length(), it.lastModified()) }.toList()
+    return AppFiles(files.size, files.sumOf { it.size }, files.sortedByDescending { it.size }.take(limit))
+}
+
+/** Primera línea: cantidad y total. Después, un archivo por línea, con la ruta al final. */
+fun AppFiles.encode(): String =
+    (listOf("$count\t$bytes") + biggest.filter { '\n' !in it.path }.map { "${it.size}\t${it.modified}\t${it.path}" })
+        .joinToString("\n")
+
+fun decodeAppFiles(text: String): AppFiles {
+    val lines = text.split('\n')
+    val (count, bytes) = lines.first().split('\t')
+    return AppFiles(count.toInt(), bytes.toLong(), lines.drop(1).map {
+        val (size, modified, path) = it.split('\t', limit = 3)
+        Item(path, size.toLong(), modified.toLong())
+    })
+}
+
+/** Archivos de más de 20 MB que Limpio puede ver sin Shizuku. */
+fun findBigFiles(root: File): List<Item> {
+    val skipped = setOf(File(root, "Android/data"), File(root, "Android/obb"), File(root, TRASH_FOLDER))
+    return root.walkTopDown().onEnter { it !in skipped }
+        .filter { it.isFile && it.length() >= BIG_FILE }
+        .map { Item(it.path, it.length(), it.lastModified()) }
+        .toList()
+}
+
+fun groupByType(items: List<Item>): List<ItemGroup> =
+    items.groupBy {
+        if (File(it.path).extension.lowercase() in APK_EXTENSIONS) "Instaladores APK" else Kind.of(it.path).label
+    }.map { (type, files) ->
+        val note = if (type == Kind.OTROS.label) "Revisa bien: puede haber copias de seguridad o datos de apps" else ""
+        ItemGroup(type, type, note, files.sortedByDescending { it.size })
+    }.sortedByDescending { it.size }
