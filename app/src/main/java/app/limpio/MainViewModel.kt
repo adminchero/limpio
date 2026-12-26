@@ -17,6 +17,7 @@ import kotlinx.coroutines.Job
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeoutOrNull
 import rikka.shizuku.Shizuku
 import java.io.File
 import java.io.IOException
@@ -259,7 +260,9 @@ class MainViewModel(private val app: Application) : AndroidViewModel(app) {
         try {
             withContext(Dispatchers.IO) { Updates.install(app) { updateProgress = it } }
             // Aquí Android cierra la app, salvo que falle o el usuario cancele.
-            snapshotFlow { Updates.failure }.first { it != null }
+            // Play Protect a veces cierra su propia pregunta y Android se queda esperando: visto en un Galaxy A71.
+            withTimeoutOrNull(60_000) { snapshotFlow { Updates.failure }.first { it != null } }
+                ?: run { updateError = "Android no terminó de instalarla. Toca Actualizar otra vez." }
         } catch (e: IOException) {
             updateError = "No se pudo descargar. Revisa tu conexión e inténtalo de nuevo."
         }
