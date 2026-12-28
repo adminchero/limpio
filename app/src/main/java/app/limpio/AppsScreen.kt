@@ -124,6 +124,9 @@ private fun AppSummary(model: MainViewModel, app: AppUsage) {
                 "Limpio puede ver ${files.count} archivos, ${size(files.bytes)}. Los otros " +
                     "${size((app.data - files.bytes).coerceAtLeast(0))} de datos son internos: solo se borran desde la propia app."
             )
+            if (files.count > files.biggest.size) Hint(
+                "Son muchos: abajo salen los ${files.biggest.size} más pesados, de todos los tipos. Después de borrar, busca de nuevo para ver los demás."
+            )
         }
         Row {
             context.packageManager.getLaunchIntentForPackage(app.pkg)?.let { open ->

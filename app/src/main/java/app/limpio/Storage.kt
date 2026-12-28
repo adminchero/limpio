@@ -22,8 +22,8 @@ import java.util.concurrent.atomic.AtomicInteger
 
 enum class Kind(val label: String, private vararg val extensions: String) {
     FOTOS("Fotos", "jpg", "jpeg", "png", "gif", "webp", "heic", "heif", "avif", "bmp", "dng"),
-    VIDEOS("Videos", "mp4", "mkv", "3gp", "webm", "mov", "avi", "m4v"),
-    AUDIO("Audio", "mp3", "m4a", "aac", "ogg", "opus", "wav", "flac", "amr"),
+    VIDEOS("Videos", "mp4", "mkv", "3gp", "webm", "mov", "avi", "m4v", "mpg", "mpeg", "wmv", "flv"),
+    AUDIO("Audio", "mp3", "m4a", "aac", "ogg", "opus", "wav", "flac", "amr", "oga", "wma", "m4b", "3ga"),
     DOCUMENTOS("Documentos", "pdf", "doc", "docx", "xls", "xlsx", "ppt", "pptx", "txt", "csv", "epub"),
     OTROS("Otros archivos");
 
@@ -34,6 +34,13 @@ enum class Kind(val label: String, private vararg val extensions: String) {
         }
     }
 }
+
+/** Las rutas de cada tipo, con su nombre para mostrar. */
+fun byKind(paths: Collection<String>): List<Pair<String, List<String>>> =
+    paths.groupBy { Kind.of(it) }.toSortedMap().map { (kind, some) -> kind.label to some }
+
+/** Por ejemplo: "Fotos: 12 · Audio: 3". */
+fun List<Pair<String, List<String>>>.summary() = joinToString(" · ") { (label, paths) -> "$label: ${paths.size}" }
 
 /** [data] ya incluye [cache]. [lastUsed] es la fecha de instalación si Android no registra ningún uso. */
 data class AppUsage(
@@ -171,7 +178,7 @@ class Storage(private val context: Context) {
         groupByType(counting("grandes", "todo", onProgress) { tick -> findBigFiles(root, tick) })
 
     /** Lo que la app guarda en Android/media, que se puede leer sin Shizuku. */
-    fun mediaFiles(pkg: String) = listAppFiles(File(root, "Android/media/$pkg"))
+    fun mediaFiles(pkg: String) = listAppFiles(File(root, "Android/media/$pkg"), limit = Int.MAX_VALUE)
 
     fun privateFiles(shell: IShellService, pkg: String) = decodeAppFiles(shell.appFiles(root.path, pkg))
 

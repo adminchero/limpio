@@ -657,7 +657,7 @@ class MainViewModel(private val app: Application) : AndroidViewModel(app) {
         else Shell.use(app) { shell -> private.filter { !stopping && shell.deleteAppFile(it.path).also { onDone() } } }.toSet()
         appFilesTotal = appFilesTotal?.let { total ->
             val gone = done + deleted
-            total.copy(count = total.count - gone.size, bytes = total.bytes - gone.sumOf { it.size })
+            AppFiles(total.count - gone.size, total.bytes - gone.sumOf { it.size }, total.biggest.filter { it !in gone })
         }
         (done + deleted) to (direct + deleted)
     }
@@ -755,6 +755,13 @@ class MainViewModel(private val app: Application) : AndroidViewModel(app) {
     fun selectAllCopies(checked: Boolean) {
         selectedCopies = if (!checked) emptySet()
         else duplicates.orEmpty().flatMap { group -> group.files.drop(1).map { it.path } }.toSet()
+    }
+
+    /** Como [selectAllCopies], pero solo en los grupos de [paths]. Empieza de cero en ellos para que siempre quede una copia. */
+    fun selectCopies(paths: List<String>, checked: Boolean) {
+        val wanted = paths.toSet()
+        val touched = duplicates.orEmpty().filter { group -> group.files.any { it.path in wanted } }.flatMap { group -> group.files.map { it.path } }
+        selectedCopies = selectedCopies - touched.toSet() + if (checked) wanted else emptySet()
     }
 
     fun deleteCopies(permanent: Boolean) = work("Preparando el borrado") {

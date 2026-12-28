@@ -162,7 +162,7 @@ fun SwipeBar(model: MainViewModel) {
         Column(Modifier.fillMaxWidth().navigationBarsPadding().padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
             Text("${picker.selected.size} para borrar, ${size(bytes)}", style = MaterialTheme.typography.titleMedium)
             DeleteButton(
-                picker.selected.size, bytes, !model.working,
+                picker.selected, bytes, !model.working,
                 note = "Las que sean de WhatsApp dejarán de verse en ese chat.", onDelete = model::deleteReview,
             )
         }

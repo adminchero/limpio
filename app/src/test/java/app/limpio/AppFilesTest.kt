@@ -40,6 +40,21 @@ class AppFilesTest {
     }
 
     @Test
+    fun losAudiosLivianosNoQuedanFueraPorLosVideosPesados() {
+        (10L..15L).forEach { file("app/v$it.mp4", it) }
+        file("app/nota.ogg", 1)
+        val files = listAppFiles(File(tmp.root, "app"), limit = 2)
+        assertEquals(listOf("v15.mp4", "v14.mp4", "nota.ogg"), files.biggest.map { File(it.path).name })
+    }
+
+    @Test
+    fun separaLasRutasPorTipo() {
+        val types = byKind(listOf("/a.OGA", "/b.mp4", "/c.jpg", "/d.jpg", "/e"))
+        assertEquals("Fotos: 2 · Videos: 1 · Audio: 1 · Otros archivos: 1", types.summary())
+        assertEquals(listOf("/a.OGA"), types.toMap()["Audio"])
+    }
+
+    @Test
     fun laListaSobreviveAlViajeEntreProcesos() {
         val files = AppFiles(9, 99, listOf(Item("/a/con\ttab y ñ.mp4", 5, 7), Item("/b", 1, 2)))
         assertEquals(files, decodeAppFiles(files.encode()))

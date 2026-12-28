@@ -158,7 +158,12 @@ fun LazyListScope.groups(model: MainViewModel, picker: Picker, grid: Boolean = f
     if (groups.isEmpty()) return
     val selecting = picker.selected.isNotEmpty()
     val toggle = { item: Item -> picker.set(listOf(item.path), item.path !in picker.selected) }
-    if (!selecting) item { Hint("$PRESS_HINT También puedes marcar un grupo entero.") }
+    if (!selecting) item {
+        Column {
+            Hint("$PRESS_HINT También puedes marcar un grupo entero" + if (picker === model.deep) "." else " o todo lo de un tipo.")
+            PickerTypes(model, picker)
+        }
+    }
     groups.forEach { group ->
         val open = group.key in picker.expanded
         item(key = "group:" + group.key) { GroupHeader(model, picker, group, open) }
@@ -233,6 +238,15 @@ fun markAll(model: MainViewModel, picker: Picker) {
     picker.set(picker.visible.flatMap { group -> group.items.drop(kept).map { it.path } }, true)
 }
 
+/** En Limpieza profunda no: sus miniaturas saldrían como "Fotos", y ya vienen agrupadas por lo que son. */
+@Composable
+fun PickerTypes(model: MainViewModel, picker: Picker) {
+    if (picker === model.deep) return
+    val visible = picker.visible
+    val types = remember(visible) { byKind(visible.flatMap { group -> group.items.map { it.path } }) }
+    TypeChips(types, picker.selected, !model.working, picker::set)
+}
+
 fun Picker.onAll(model: MainViewModel): (() -> Unit)? =
     if (selected.size < visible.sumOf { it.items.size }) ({ markAll(model, this) }) else null
 
@@ -246,9 +260,9 @@ fun FilesBar(model: MainViewModel, picker: Picker, onDelete: (Boolean) -> Unit) 
     val direct = picker.groups.orEmpty().sumOf { group ->
         group.items.count { it.path in picker.selected && model.isDirect(picker, group, it) }
     }
-    SelectionBar("${count(picker.selected.size, "marcado", "marcados")}, ${size(bytes)}", !model.working, { picker.selected = emptySet() }, picker.onAll(model)) {
+    SelectionBar("${count(picker.selected.size, "marcado", "marcados")}, ${size(bytes)}", !model.working, { picker.selected = emptySet() }, picker.onAll(model), { PickerTypes(model, picker) }) {
         DeleteButton(
-            picker.selected.size, bytes, !model.working,
+            picker.selected, bytes, !model.working,
             note = when {
                 picker === model.appFiles && direct > 0 ->
                     "Los archivos de Android/data no pasan por la papelera. Si la app los necesita, tendrá que " +
@@ -260,6 +274,7 @@ fun FilesBar(model: MainViewModel, picker: Picker, onDelete: (Boolean) -> Unit) 
                 else -> ""
             },
             onlyDirect = direct == picker.selected.size,
+            showTypes = picker !== model.deep,
             onDelete = onDelete,
         )
     }
@@ -271,7 +286,7 @@ fun TrashBar(model: MainViewModel) {
     if (picker.selected.isEmpty()) return
     var asking by remember { mutableStateOf(false) }
     val bytes = size(picker.selectedBytes())
-    SelectionBar("${count(picker.selected.size, "marcado", "marcados")}, $bytes", !model.working, { picker.selected = emptySet() }, picker.onAll(model)) {
+    SelectionBar("${count(picker.selected.size, "marcado", "marcados")}, $bytes", !model.working, { picker.selected = emptySet() }, picker.onAll(model), { PickerTypes(model, picker) }) {
         Button(onClick = model::restoreFromTrash, enabled = !model.working, modifier = Modifier.weight(1f)) { Text("Restaurar") }
         OutlinedButton(onClick = { asking = true }, enabled = !model.working, modifier = Modifier.weight(1f)) { Text("Borrar") }
     }
@@ -279,7 +294,7 @@ fun TrashBar(model: MainViewModel) {
         AlertDialog(
             onDismissRequest = { asking = false },
             title = { Text("¿Borrar ${count(picker.selected.size, "archivo", "archivos")} del todo?") },
-            text = { Text("Se liberarán $bytes y no se podrán recuperar.") },
+            text = { Text("${byKind(picker.selected).summary()}\n\nSe liberarán $bytes y no se podrán recuperar.") },
             confirmButton = {
                 TextButton(onClick = {
                     asking = false
@@ -309,6 +324,7 @@ fun LazyListScope.duplicatesScreen(model: MainViewModel) {
         Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
             FilledTonalButton(onClick = { model.selectAllCopies(true) }, enabled = !model.working) { Text("Marcar las copias que sobran") }
             Hint("Deja sin marcar la más antigua de cada grupo. $PRESS_HINT")
+            CopyTypes(model)
         }
     }
     groups.forEach { group ->
@@ -336,6 +352,13 @@ fun LazyListScope.duplicatesScreen(model: MainViewModel) {
 }
 
 @Composable
+private fun CopyTypes(model: MainViewModel) {
+    val groups = model.duplicates.orEmpty()
+    val types = remember(groups) { byKind(groups.flatMap { group -> group.files.drop(1).map { it.path } }) }
+    TypeChips(types, model.selectedCopies, !model.working, model::selectCopies)
+}
+
+@Composable
 fun DuplicatesBar(model: MainViewModel) {
     val selected = model.selectedCopies
     if (selected.isEmpty()) return
@@ -343,9 +366,10 @@ fun DuplicatesBar(model: MainViewModel) {
     SelectionBar(
         "${count(selected.size, "copia", "copias")}, ${size(bytes)}", !model.working, { model.selectAllCopies(false) },
         onAll = if (selected.size < model.duplicates.orEmpty().sumOf { it.files.size - 1 }) ({ model.selectAllCopies(true) }) else null,
+        types = { CopyTypes(model) },
     ) {
         DeleteButton(
-            selected.size, bytes, !model.working,
+            selected, bytes, !model.working,
             "Queda al menos una copia de cada archivo. Si borras la de WhatsApp o Telegram, dejará de verse en ese chat.",
             onDelete = model::deleteCopies,
         )

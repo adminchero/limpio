@@ -322,6 +322,11 @@ private fun EntryTile(model: MainViewModel, entry: Entry, modifier: Modifier) {
     }
 }
 
+private fun typesOf(entries: List<Entry>): List<Pair<String, List<String>>> {
+    val (folders, files) = entries.partition { it.isFolder }
+    return listOf("Carpetas" to folders.map { it.path }).filter { folders.isNotEmpty() } + byKind(files.map { it.path })
+}
+
 @Composable
 fun ExplorerBar(model: MainViewModel) {
     val explorer = model.explorer
@@ -338,6 +343,11 @@ fun ExplorerBar(model: MainViewModel) {
             count(chosen.size, "marcado", "marcados") + if (files.size < chosen.size) "" else ", ${size(files.sumOf { it.size })}",
             free, { explorer.selected = emptySet() },
             if (chosen.size < all.size) ({ explorer.selected = all.map { it.path }.toSet() }) else null,
+            types = {
+                TypeChips(remember(all) { typesOf(all) }, explorer.selected, free) { paths, checked ->
+                    explorer.selected = if (checked) explorer.selected + paths else explorer.selected - paths.toSet()
+                }
+            },
         ) {
             BarAction(R.drawable.ic_copy, "Copiar", free) { explorer.hold(move = false) }
             BarAction(R.drawable.ic_move, "Mover", movable) { explorer.hold(move = true) }
@@ -435,11 +445,11 @@ private fun ExplorerDialogs(model: MainViewModel) {
         ExplorerDialog.CONFLICTO -> ConflictDialog(explorer, close)
         ExplorerDialog.BORRAR -> if (first != null) DeleteDialog(
             "¿Borrar ${count(chosen.size, "elemento", "elementos")}?",
-            when {
+            (typesOf(chosen).summary() + "\n\n" + when {
                 !explorer.hasTrash(first.path) -> "La papelera de Limpio no cubre la tarjeta ni el USB."
                 chosen.any { it.isFolder } -> "Las carpetas se borran con todo lo que tienen dentro."
                 else -> ""
-            },
+            }).trim(),
             onlyDirect = !explorer.hasTrash(first.path), close, explorer::delete,
         )
     }

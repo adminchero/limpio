@@ -19,6 +19,7 @@ import androidx.compose.animation.core.animateDpAsState
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.combinedClickable
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -31,12 +32,14 @@ import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.selection.toggleable
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.Card
+import androidx.compose.material3.FilterChip
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
@@ -351,6 +354,25 @@ fun SelectTile(
     }
 }
 
+/** Marca o desmarca de una vez todo lo de un tipo. No aparece si todo es del mismo. */
+@Composable
+fun TypeChips(types: List<Pair<String, List<String>>>, selected: Set<String>, enabled: Boolean, onSet: (List<String>, Boolean) -> Unit) {
+    if (types.size < 2) return
+    Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+        types.forEach { (label, paths) ->
+            val marked = paths.count { it in selected }
+            val all = marked == paths.size
+            FilterChip(
+                selected = all,
+                onClick = { onSet(paths, !all) },
+                label = { Text(if (marked == 0 || all) "$label (${paths.size})" else "$label ($marked de ${paths.size})") },
+                enabled = enabled,
+                leadingIcon = if (all) ({ Icon(painterResource(R.drawable.ic_tick), contentDescription = null, modifier = Modifier.size(18.dp)) }) else null,
+            )
+        }
+    }
+}
+
 /** Opciones que aparecen solo cuando hay algo marcado. [onAll] es null si ya está todo marcado. */
 @Composable
 fun SelectionBar(
@@ -358,6 +380,7 @@ fun SelectionBar(
     enabled: Boolean,
     onClear: () -> Unit,
     onAll: (() -> Unit)?,
+    types: @Composable () -> Unit = {},
     actions: @Composable RowScope.() -> Unit,
 ) {
     BackHandler(onBack = onClear)
@@ -373,6 +396,7 @@ fun SelectionBar(
                 Text(text, Modifier.weight(1f), style = MaterialTheme.typography.titleMedium)
                 if (onAll != null) TextButton(onClick = onAll, enabled = enabled) { Text("Marcar todo") }
             }
+            types()
             Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp), content = actions)
         }
     }
@@ -384,17 +408,19 @@ fun SelectionBar(
  */
 @Composable
 fun DeleteButton(
-    count: Int,
+    paths: Set<String>,
     bytes: Long,
     enabled: Boolean,
     note: String,
     onlyDirect: Boolean = false,
+    showTypes: Boolean = true,
     onDelete: (permanent: Boolean) -> Unit,
 ) {
     var asking by remember { mutableStateOf(false) }
     Button(onClick = { asking = true }, enabled = enabled, modifier = Modifier.fillMaxWidth()) { Text("Borrar") }
     if (asking) DeleteDialog(
-        "¿Borrar ${count(count, "elemento", "elementos")} (${size(bytes)})?", note, onlyDirect, { asking = false }, onDelete,
+        "¿Borrar ${count(paths.size, "elemento", "elementos")} (${size(bytes)})?",
+        listOf(if (showTypes) byKind(paths).summary() else "", note).filter { it.isNotEmpty() }.joinToString("\n\n"), onlyDirect, { asking = false }, onDelete,
     )
 }
 

@@ -2,7 +2,7 @@ package app.limpio
 
 import java.io.File
 
-/** Archivos de una app: cuántos son, cuánto suman y solo los más grandes. */
+/** Archivos de una app: cuántos son, cuánto suman y solo los más grandes de cada tipo. */
 data class AppFiles(val count: Int, val bytes: Long, val biggest: List<Item>) {
     operator fun plus(other: AppFiles) =
         AppFiles(count + other.count, bytes + other.bytes, biggest + other.biggest)
@@ -19,10 +19,11 @@ fun isAppDataFile(path: String): Boolean {
     return parts != null && parts.size > 1 && isPackageName(parts[0]) && parts.none { it.isEmpty() || it == "." || it == ".." }
 }
 
-/** Se limita la lista porque Android no deja pasar respuestas grandes entre procesos. */
-fun listAppFiles(folder: File, limit: Int = 400): AppFiles {
+/** Se limita la lista de cada tipo porque Android no deja pasar respuestas grandes entre procesos. */
+fun listAppFiles(folder: File, limit: Int = 300): AppFiles {
     val files = folder.walkTopDown().filter { it.isFile }.map { Item(it.path, it.length(), it.lastModified()) }.toList()
-    return AppFiles(files.size, files.sumOf { it.size }, files.sortedByDescending { it.size }.take(limit))
+    return AppFiles(files.size, files.sumOf { it.size }, 
+        files.sortedByDescending { it.size }.groupBy { Kind.of(it.path) }.values.flatMap { it.take(limit) }.sortedByDescending { it.size })
 }
 
 /** Primera línea: cantidad y total. Después, un archivo por línea, con la ruta al final. */

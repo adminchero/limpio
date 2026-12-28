@@ -33,7 +33,7 @@ fun CompressBar(model: MainViewModel) {
     if (picker.selected.isEmpty()) return
     var asking by remember { mutableStateOf(false) }
     val text = "${count(picker.selected.size, "marcado", "marcados")}, ${size(picker.selectedBytes())}"
-    SelectionBar(text, !model.working, { picker.selected = emptySet() }, picker.onAll(model)) {
+    SelectionBar(text, !model.working, { picker.selected = emptySet() }, picker.onAll(model), { PickerTypes(model, picker) }) {
         Button(onClick = { asking = true }, enabled = !model.working, modifier = Modifier.fillMaxWidth()) { Text("Comprimir") }
     }
     if (asking) {
